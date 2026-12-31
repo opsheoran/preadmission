@@ -103,9 +103,9 @@
                         <td><input type="text" id="r_loc" style="width: 95%;"></td>
                         <td>
                             <select id="r_dist" style="width: 95%;">
-                                <option value="Sequential Distribution">Sequential Distribution</option>
-                                <option value="Row Wise">Row Wise</option>
-                                <option value="Column Wise">Column Wise</option>
+                                {% for pd in paper_distributions %}
+                                <option value="{{ pd }}">{{ pd }}</option>
+                                {% endfor %}
                             </select>
                         </td>
                         <td><input type="number" id="r_order" style="width: 90%;"></td>
@@ -184,11 +184,13 @@
                 <td style="text-align: center;">{{ center.code }}</td>
                 <td style="text-align: center;">{{ center.rooms|length }}</td>
                 <td style="text-align: center;">
-                    {% set total_cap = 0 %}
+                    {% set ns = namespace(total=0) %}
                     {% for r in center.rooms %}
-                        {% set total_cap = total_cap + r.room_capacity %}
+                        {% if r.room_capacity %}
+                            {% set ns.total = ns.total + r.room_capacity %}
+                        {% endif %}
                     {% endfor %}
-                    {{ total_cap }}
+                    {{ ns.total }}
                 </td>
                 <td>{{ center.et_master.description if center.et_master else '' }}</td>
                 <td style="text-align: center;">
@@ -218,7 +220,7 @@
 {% endif %}
 
 <script>
-    let rooms = {{ existing_rooms_json|safe }};
+    let rooms = {{ existing_rooms_json|replace('</', '<\\/')|safe }};
     let editRoomIndex = -1;
 
     function renderRooms() {
@@ -328,7 +330,7 @@
         document.getElementById('r_col').value = '';
         document.getElementById('r_loc').value = '';
         document.getElementById('r_order').value = '';
-        document.getElementById('r_dist').value = 'Sequential Distribution';
+        document.getElementById('r_dist').value = '{{ paper_distributions[0] if paper_distributions else "Sequential Distribution" }}';
     }
 
     function prepareSubmit() {

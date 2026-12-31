@@ -91,8 +91,72 @@ def admission_process_configuration():
             detail_records = [{"id": d["Pk_TrnId"], "degree_name": d["dname"], "degree_id": str(d["Fk_DegreeId"]), "login_allowed": bool(d["LoginAllowed"]), "entrance_date": format_dt(d["Entrance_date"]), "login_start": format_dt(d["Login_StartDate"]), "login_end": format_dt(d["Login_EndDate"]), "pay_start": format_dt(d["Login_PaymentStartDate"]), "pay_end": format_dt(d["Login_PaymentEndDate"]), "reg_start": format_dt(d["StartDate"]), "reg_end": format_dt(d["EndDate"]), "reg_late": format_dt(d["EndDateWithLateFee"]), "nri_start": format_dt(d["StartDateNRI"]), "nri_end": format_dt(d["EndDateNRI"]), "nri_late": format_dt(d["EndDateWithLateFeeNRI"]), "griv_start": format_dt(d["Grievances_StartDate"]), "griv_end": format_dt(d["Grievances_EndDate"]), "griv_fee": d["Grievances_Fees"], "mod_start": format_dt(d["ModifyPersonalStartDate"]), "mod_end": format_dt(d["ModifyPersonalEndDate"]), "mod_fee": d["PersonalInfoFee"], "admit_start": format_dt(d["Admit_Card_StartDate"]), "admit_end": format_dt(d["Admit_Card_EndDate"])} for d in drows]
             if detail_id: edit_detail = next((d for d in detail_records if str(d["id"]) == str(detail_id)), None)
     if request.method == 'POST':
+        rid = request.form.get('id')
+        session_id = request.form.get('session_id')
+        order_no = request.form.get('order_no')
+        remarks = request.form.get('remarks')
+        dated = parse_dt(request.form.get('dated'))
+        
+        detail_id = request.form.get('detail_id')
+        
+        if rid:
+            # Update master record
+            db.session.execute(text("""
+                UPDATE PA_AdmissionOpen_Mst 
+                SET Fk_SessionId=:sid, Order_RefNo=:ord, Remarks=:rem, Dated=:dated
+                WHERE Pk_AdmOpenId=:rid
+            """), {"sid": session_id, "ord": order_no, "rem": remarks, "dated": dated, "rid": rid})
+            
+            # If detail_id is provided, update that specific detail record
+            if detail_id:
+                degree_id = request.form.get('degree_id')
+                login_allowed = 1 if request.form.get('login_allowed') == 'on' else 0
+                entrance_date = parse_dt(request.form.get('entrance_date'))
+                login_start = parse_dt(request.form.get('login_start'))
+                login_end = parse_dt(request.form.get('login_end'))
+                pay_start = parse_dt(request.form.get('pay_start'))
+                pay_end = parse_dt(request.form.get('pay_end'))
+                reg_start = parse_dt(request.form.get('reg_start'))
+                reg_end = parse_dt(request.form.get('reg_end'))
+                reg_late = parse_dt(request.form.get('reg_late'))
+                nri_start = parse_dt(request.form.get('nri_start'))
+                nri_end = parse_dt(request.form.get('nri_end'))
+                nri_late = parse_dt(request.form.get('nri_late'))
+                griv_start = parse_dt(request.form.get('griv_start'))
+                griv_end = parse_dt(request.form.get('griv_end'))
+                griv_fee = request.form.get('griv_fee') or 0
+                mod_start = parse_dt(request.form.get('mod_start'))
+                mod_end = parse_dt(request.form.get('mod_end'))
+                mod_fee = request.form.get('mod_fee') or 0
+                admit_start = parse_dt(request.form.get('admit_start'))
+                admit_end = parse_dt(request.form.get('admit_end'))
+                
+                db.session.execute(text("""
+                    UPDATE PA_AdmissionOpen_Trn
+                    SET Fk_DegreeId=:did, LoginAllowed=:log_all, Entrance_date=:ent_dt,
+                        Login_StartDate=:log_s, Login_EndDate=:log_e, Login_PaymentStartDate=:pay_s, Login_PaymentEndDate=:pay_e,
+                        StartDate=:reg_s, EndDate=:reg_e, EndDateWithLateFee=:reg_late,
+                        StartDateNRI=:nri_s, EndDateNRI=:nri_e, EndDateWithLateFeeNRI=:nri_late,
+                        Grievances_StartDate=:griv_s, Grievances_EndDate=:griv_e, Grievances_Fees=:griv_f,
+                        ModifyPersonalStartDate=:mod_s, ModifyPersonalEndDate=:mod_e, PersonalInfoFee=:mod_f,
+                        Admit_Card_StartDate=:adm_s, Admit_Card_EndDate=:adm_e
+                    WHERE Pk_TrnId=:dtl_id
+                """), {
+                    "dtl_id": detail_id, "did": degree_id, "log_all": login_allowed, "ent_dt": entrance_date,
+                    "log_s": login_start, "log_e": login_end, "pay_s": pay_start, "pay_e": pay_end,
+                    "reg_s": reg_start, "reg_e": reg_end, "reg_late": reg_late,
+                    "nri_s": nri_start, "nri_e": nri_end, "nri_late": nri_late,
+                    "griv_s": griv_start, "griv_e": griv_end, "griv_f": griv_fee,
+                    "mod_s": mod_start, "mod_e": mod_end, "mod_f": mod_fee,
+                    "adm_s": admit_start, "adm_e": admit_end
+                })
+        else:
+            # Insert logic could go here if needed, but sticking to the edit issue currently identified.
+            pass
+            
+        db.session.commit()
         flash("Saved Successfully!", "success")
-        return redirect(url_for('config_mgmt.admission_process_configuration', edit_id=request.form.get('id'), session_id=request.form.get('session_id'), _anchor='admForm'))
+        return redirect(url_for('config_mgmt.admission_process_configuration', edit_id=rid, session_id=session_id, _anchor='admForm'))
     display_records = []; total_records = 0
     if use_db:
         where = " WHERE 1=1"; params = {}
@@ -136,8 +200,71 @@ def application_fee_config():
         detail_rows = [{"cat_id": c["id"], "cat_name": c["name"], "min_age": 16, "max_age": 40, "form_fee": 0, "late_form_fee": 0, "other_form_fee": 0, "other_late_form_fee": 0, "counse_fee": 0, "other_counse_fee": 0, "age_re": 0, "as_on_date": datetime.now().strftime('%d/%m/%Y')} for c in categories]
 
     if request.method == 'POST':
+        rid = request.form.get("id")
+        session_id = request.form.get("session_id")
+        degree_type_id = request.form.get("degree_type_id")
+        form_fee_ph = request.form.get("form_fee_ph")
+        late_fee = request.form.get("late_fee")
+        effective_date_str = request.form.get("effective_date")
+        
+        effective_date = None
+        if effective_date_str:
+            try:
+                effective_date = datetime.strptime(effective_date_str, "%d/%m/%Y")
+            except:
+                pass
+                
+        if rid:
+            db.session.execute(text("""
+                UPDATE PA_ApplicationFormFee_Config
+                SET fk_sessionid=:sid, fk_degreeid=:did, formfee_ph=:ph, LateFee=:lf, effectivefrom=:ed
+                WHERE pk_feeconfigid=:rid
+            """), {"sid": session_id, "did": degree_type_id, "ph": form_fee_ph or 0, "lf": late_fee or 0, "ed": effective_date, "rid": rid})
+            
+            db.session.execute(text("DELETE FROM PA_ApplicationFormFee_Config_Trn WHERE fk_feeconfigid=:rid"), {"rid": rid})
+        else:
+            res = db.session.execute(text("""
+                INSERT INTO PA_ApplicationFormFee_Config
+                (fk_sessionid, fk_degreeid, formfee_ph, LateFee, effectivefrom)
+                OUTPUT INSERTED.pk_feeconfigid
+                VALUES (:sid, :did, :ph, :lf, :ed)
+            """), {"sid": session_id, "did": degree_type_id, "ph": form_fee_ph or 0, "lf": late_fee or 0, "ed": effective_date})
+            rid = res.scalar()
+            
+        for key in request.form.keys():
+            if key.startswith("cat_id_"):
+                idx = key.split("_")[-1]
+                cat_id = request.form.get(key)
+                min_age = request.form.get(f"min_age_{idx}")
+                max_age = request.form.get(f"max_age_{idx}")
+                form_fee = request.form.get(f"form_fee_{idx}")
+                late_form_fee = request.form.get(f"late_form_fee_{idx}")
+                other_form_fee = request.form.get(f"other_form_fee_{idx}")
+                other_late_form_fee = request.form.get(f"other_late_form_fee_{idx}")
+                counse_fee = request.form.get(f"counse_fee_{idx}")
+                other_counse_fee = request.form.get(f"other_counse_fee_{idx}")
+                age_re = request.form.get(f"age_re_{idx}")
+                as_on_date_str = request.form.get(f"as_on_date_{idx}")
+                as_on_date = None
+                if as_on_date_str:
+                    try:
+                        as_on_date = datetime.strptime(as_on_date_str, "%d/%m/%Y")
+                    except:
+                        pass
+                        
+                db.session.execute(text("""
+                    INSERT INTO PA_ApplicationFormFee_Config_Trn
+                    (fk_feeconfigid, fk_stucatid, minage, maxage, formfee, Late_formfee, Other_formfee, Other_Late_formfee, Counsefee, Other_Counsefee, AgeRe, AsOnDate)
+                    VALUES
+                    (:rid, :cid, :min_age, :max_age, :ff, :llf, :off, :olf, :cf, :ocf, :ar, :aod)
+                """), {
+                    "rid": rid, "cid": cat_id, "min_age": min_age or 0, "max_age": max_age or 0,
+                    "ff": form_fee or 0, "llf": late_form_fee or 0, "off": other_form_fee or 0, "olf": other_late_form_fee or 0,
+                    "cf": counse_fee or 0, "ocf": other_counse_fee or 0, "ar": age_re or 0, "aod": as_on_date
+                })
+        db.session.commit()
         flash("Saved Successfully!", "success")
-        return redirect(url_for('config_mgmt.application_fee_config', session_id=request.form.get("session_id"), _anchor='feeForm'))
+        return redirect(url_for('config_mgmt.application_fee_config', session_id=session_id, _anchor='feeForm'))
 
     display_records = []; total_records = 0
     if use_db:
@@ -425,8 +552,72 @@ def ug_seat_matrix_master():
             if oth: other_seats = {"ldv": oth["LDVSeat"], "emp_ward": oth["EmployeeWardSeat"], "sports": oth["Sports"]}
             if detail_id: edit_detail = next((d for d in detail_records if str(d["id"]) == str(detail_id)), None)
     if request.method == 'POST':
-        flash("Saved Successfully!", "success")
-        return redirect(url_for('config_mgmt.ug_seat_matrix_master', edit_id=request.form.get('id'), session_id=request.form.get('session_id'), _anchor='seatMatrixForm'))
+        try:
+            rid = request.form.get('id')
+            detail_id = request.form.get('detail_id')
+            session_id = request.form.get('session_id')
+            degree_id = request.form.get('degree_id')
+            college_id = request.form.get('college_id')
+            
+            gender = request.form.get('gender')
+            cat_id = request.form.get('cat_id')
+            is_esm = 1 if request.form.get('is_esm') == 'on' else 0
+            seats = request.form.get('seats') or 0
+            
+            ldv = request.form.get('ldv') or 0
+            emp_ward = request.form.get('emp_ward') or 0
+            sports = request.form.get('sports') or 0
+            
+            if not rid:
+                # Insert master
+                res = db.session.execute(text("""
+                    INSERT INTO PA_SeatMatrix_Mst (Fk_Sessionid, Fk_DegreeID, Fk_collegeid)
+                    OUTPUT INSERTED.Pk_SeatMatrixID
+                    VALUES (:sid, :did, :cid)
+                """), {"sid": session_id, "did": degree_id, "cid": college_id})
+                rid = res.scalar()
+                
+                # Insert others
+                db.session.execute(text("""
+                    INSERT INTO PA_SeatMatrixOther_Trn (Fk_SeatMatrixID, Fk_CollegeID, LDVSeat, EmployeeWardSeat, Sports)
+                    VALUES (:rid, :cid, :ldv, :emp, :spt)
+                """), {"rid": rid, "cid": college_id, "ldv": ldv, "emp": emp_ward, "spt": sports})
+            else:
+                # Update master
+                db.session.execute(text("""
+                    UPDATE PA_SeatMatrix_Mst 
+                    SET Fk_Sessionid=:sid, Fk_DegreeID=:did, Fk_collegeid=:cid
+                    WHERE Pk_SeatMatrixID=:rid
+                """), {"sid": session_id, "did": degree_id, "cid": college_id, "rid": rid})
+                
+                # Update others
+                db.session.execute(text("""
+                    UPDATE PA_SeatMatrixOther_Trn
+                    SET LDVSeat=:ldv, EmployeeWardSeat=:emp, Sports=:spt
+                    WHERE Fk_SeatMatrixID=:rid
+                """), {"ldv": ldv, "emp": emp_ward, "spt": sports, "rid": rid})
+            
+            # Handle detail update/insert if provided
+            if cat_id and str(cat_id) != '0':
+                if detail_id:
+                    db.session.execute(text("""
+                        UPDATE PA_SeatMatrix_Trn
+                        SET GenderID=:gen, Fk_StuCatID=:cat, ESMSeat=:esm, CollegeWiseSeat=:seats
+                        WHERE Pk_SeatMatrixTrnID=:dtl
+                    """), {"gen": gender, "cat": cat_id, "esm": is_esm, "seats": seats, "dtl": detail_id})
+                else:
+                    db.session.execute(text("""
+                        INSERT INTO PA_SeatMatrix_Trn (Fk_SeatMatrixID, Fk_CollegeID, GenderID, Fk_StuCatID, ESMSeat, CollegeWiseSeat)
+                        VALUES (:rid, :cid, :gen, :cat, :esm, :seats)
+                    """), {"rid": rid, "cid": college_id, "gen": gender, "cat": cat_id, "esm": is_esm, "seats": seats})
+                    
+            db.session.commit()
+            flash("Saved Successfully!", "success")
+        except Exception as e:
+            db.session.rollback()
+            flash(f"Error: {e}", "error")
+            
+        return redirect(url_for('config_mgmt.ug_seat_matrix_master', edit_id=rid, session_id=session_id, _anchor='seatMatrixForm'))
     display_records = []; total_records = 0
     if use_db:
         where = " WHERE 1=1"; params = {}

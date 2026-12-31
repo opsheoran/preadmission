@@ -4,14 +4,18 @@
 <table class="table-form">
     <tbody>
         <tr>
-            <td class="tableheading" colspan="7">Swap Duties</td>
+            <td class="tableheading" colspan="7">Swap Duties
+                <span style="float: right;">
+                    <a href="{{ url_for('invigilator.staff_duties_master') }}" style="color:white; text-decoration:underline;">BACK TO ET LIST</a>
+                </span>
+            </td>
         </tr>
-        
-        <form method="GET" action="{{ url_for('invigilator.swap_duties') }}">
+
+        <form method="GET" action="{{ url_for('invigilator.swap_duties') }}" id="filterForm">
         <tr>
-            <td class="vtext" style="width: 15%; text-align: right; vertical-align: middle;">Select Session</td>
-            <td class="colon" style="width: 2%; vertical-align: middle;">:</td>
-            <td class="required" style="width: 30%; vertical-align: middle;">
+            <td class="vtext" style="width: 15%; text-align: right;">Session</td>
+            <td class="colon" style="width: 2%;">:</td>
+            <td style="width: 30%;">
                 <select name="search_session_id" id="session_id" class="dropdownlong" onchange="filterET()">
                     <option value="">-- Select Session --</option>
                     {% for session in sessions %}
@@ -20,9 +24,9 @@
                 </select>
             </td>
             <td style="width: 6%;"></td>
-            <td class="vtext" style="width: 15%; text-align: right; vertical-align: middle;">Select ET</td>
-            <td class="colon" style="width: 2%; vertical-align: middle;">:</td>
-            <td class="required" style="vertical-align: middle;">
+            <td class="vtext" style="width: 15%; text-align: right;">Entrance Test</td>
+            <td class="colon" style="width: 2%;">:</td>
+            <td>
                 <select name="search_et_id" id="et_id" class="dropdownlong" onchange="this.form.submit()">
                     <option value="">-- Select Entrance Test --</option>
                     {% for et in ets %}
@@ -31,45 +35,76 @@
                 </select>
             </td>
         </tr>
+        <tr>
+            <td class="vtext" style="text-align: right;">Filter By Center</td>
+            <td class="colon">:</td>
+            <td>
+                <select name="filter_center" class="dropdownlong">
+                    <option value="">-- All Exam Centers --</option>
+                    {% for c in centers %}
+                    <option value="{{ c.id }}" {{ 'selected' if filter_center == c.id else '' }}>{{ c.name }}</option>
+                    {% endfor %}
+                </select>
+            </td>
+            <td></td>
+            <td class="vtext" style="text-align: right;">Department</td>
+            <td class="colon">:</td>
+            <td>
+                <select name="filter_dept" class="dropdownlong">
+                    <option value="">-- All Departments --</option>
+                    {% for d in departments %}
+                    <option value="{{ d }}" {{ 'selected' if filter_dept == d else '' }}>{{ d }}</option>
+                    {% endfor %}
+                </select>
+            </td>
+        </tr>
+        <tr>
+            <td class="vtext" style="text-align: right;">Name</td>
+            <td class="colon">:</td>
+            <td><input type="text" name="filter_name" class="textboxmedium" value="{{ filter_name or '' }}" placeholder="Staff name..."></td>
+            <td colspan="4" style="padding-left: 12px;">
+                <button type="submit" class="btn btn-save">SEARCH</button>
+                <button type="button" class="btn btn-reset" onclick="window.location.href='{{ url_for('invigilator.swap_duties') }}'" style="margin-left: 8px;">RESET</button>
+            </td>
+        </tr>
         </form>
-        
-        <tr><td colspan="7"><hr style="border-top: 1px solid #ddd; margin: 15px 0;"></td></tr>
+
+        <tr><td colspan="7"><hr style="border-top: 1px solid #ddd; margin: 10px 0;"></td></tr>
 
         <form method="POST" action="{{ url_for('invigilator.swap_duties') }}">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+            <input type="hidden" name="search_session_id" value="{{ search_session_id or '' }}">
+            <input type="hidden" name="search_et_id" value="{{ search_et_id or '' }}">
         <tr>
-            <td class="vtext" style="width: 15%; text-align: right; vertical-align: middle;">Duty 1</td>
-            <td class="colon" style="width: 2%; vertical-align: middle;">:</td>
-            <td class="required" style="width: 30%; vertical-align: middle;">
+            <td class="vtext" style="text-align: right;">Duty 1 (Staff A)</td>
+            <td class="colon">:</td>
+            <td class="required">
                 <select name="duty1_id" class="dropdownlong" required>
                     <option value="">-- Select Duty 1 --</option>
                     {% for duty in all_duties %}
-                    <option value="{{ duty.id }}">{{ duty.staff_name }} - {{ duty.designation }} ({{ duty.exam_center.name if duty.exam_center else 'No Center' }})</option>
+                    <option value="{{ duty.id }}">{{ duty.staff_name }} - {{ duty.designation }} ({{ duty.exam_center.name if duty.exam_center else 'No Center' }} / {{ duty.category.description if duty.category else '' }})</option>
                     {% endfor %}
-                </select> *
+                </select> <span class="required-mark">*</span>
             </td>
-            <td style="width: 6%;"></td>
-            <td class="vtext" style="width: 15%; text-align: right; vertical-align: middle;">Duty 2</td>
-            <td class="colon" style="width: 2%; vertical-align: middle;">:</td>
-            <td class="required" style="vertical-align: middle;">
+            <td></td>
+            <td class="vtext" style="text-align: right;">Duty 2 (Staff B)</td>
+            <td class="colon">:</td>
+            <td class="required">
                 <select name="duty2_id" class="dropdownlong" required>
                     <option value="">-- Select Duty 2 --</option>
                     {% for duty in all_duties %}
-                    <option value="{{ duty.id }}">{{ duty.staff_name }} - {{ duty.designation }} ({{ duty.exam_center.name if duty.exam_center else 'No Center' }})</option>
+                    <option value="{{ duty.id }}">{{ duty.staff_name }} - {{ duty.designation }} ({{ duty.exam_center.name if duty.exam_center else 'No Center' }} / {{ duty.category.description if duty.category else '' }})</option>
                     {% endfor %}
-                </select> *
+                </select> <span class="required-mark">*</span>
             </td>
         </tr>
-
         <tr>
-            <td colspan="2"></td>
-            <td colspan="5" style="padding-top: 15px;">
-                <button type="submit" class="btn btn-save" onclick="return confirm('Are you sure you want to swap these duties?');">SWAP DUTIES</button>
-
+            <td colspan="7" style="text-align: center; padding-top: 12px;">
+                <button type="submit" class="btn btn-save" onclick="return confirm('Are you sure you want to swap these two staff duties?');">SWAP</button>
                 {% with messages = get_flashed_messages(with_categories=true) %}
                   {% if messages %}
                     {% for category, message in messages %}
-                      <span class="flash-inline flash-{{ category }}-inline">{{ message }}</span>
+                      <span class="flash-inline flash-{{ category }}-inline" style="margin-left: 10px;">{{ message }}</span>
                     {% endfor %}
                   {% endif %}
                 {% endwith %}
@@ -79,17 +114,21 @@
     </tbody>
 </table>
 
-<div id="list-grid" class="tablesubheading">Current Duties (Filtered by ET)</div>
-
+<div id="list-grid" class="tablesubheading">List of Allocated Staff</div>
 <table class="grid-table">
     <thead>
         <tr style="position: sticky; top: 0; z-index: 1;">
-            <th style="width:5%">S. No.</th>
+            <th style="width:4%">S.No.</th>
             <th>Staff Name</th>
+            <th>Department</th>
             <th>Designation</th>
-            <th>Contact No</th>
+            <th>Contact No.</th>
+            <th>Internal/External</th>
+            <th>Room No</th>
             <th>Exam Center</th>
-            <th>Category</th>
+            <th>Staff Type</th>
+            <th>Staff Category</th>
+            <th>Amount</th>
         </tr>
     </thead>
     <tbody>
@@ -97,50 +136,42 @@
         <tr style="background-color: {{ '#F8F8F8' if loop.index is divisibleby 2 else 'White' }};">
             <td style="text-align: center;">{{ loop.index + (pagination.page - 1) * pagination.per_page }}</td>
             <td>{{ duty.staff_name }}</td>
-            <td>{{ duty.designation }}</td>
-            <td>{{ duty.contact_no }}</td>
+            <td>{{ duty.department or '' }}</td>
+            <td>{{ duty.designation or '' }}</td>
+            <td>{{ duty.contact_no or '' }}</td>
+            <td style="text-align: center;">{{ 'Internal' if duty.emp_id else 'External' }}</td>
+            <td style="text-align: center;">{{ duty.room_no or 'ALL' }}</td>
             <td>{{ duty.exam_center.name if duty.exam_center else '' }}</td>
+            <td>{{ duty.staff_type.description if duty.staff_type else '' }}</td>
             <td>{{ duty.category.description if duty.category else '' }}</td>
+            <td style="text-align: right;">{{ '%.2f'|format(duty.amount|float) if duty.amount else '0.00' }}</td>
         </tr>
         {% else %}
-        <tr>
-            <td colspan="6" style="text-align: center;">No Duties Found.</td>
-        </tr>
+        <tr><td colspan="11" style="text-align: center; padding: 12px;">No Allocated Staff Found.</td></tr>
         {% endfor %}
     </tbody>
 </table>
 
 {% set endpoint = 'invigilator.swap_duties' %}
-{% set extra_args = {'search_et_id': search_et_id, 'search_session_id': search_session_id} %}
+{% set extra_args = {'search_et_id': search_et_id, 'search_session_id': search_session_id, 'filter_center': filter_center, 'filter_dept': filter_dept, 'filter_name': filter_name} %}
 {% include 'includes/pagination.html' %}
 
 <script>
-    function filterET() {
-        var sessionId = document.getElementById('session_id').value;
-        var etSelect = document.getElementById('et_id');
-        var options = etSelect.options;
-        
-        for (var i = 1; i < options.length; i++) {
-            var opt = options[i];
-            if (!sessionId || opt.getAttribute('data-session') === sessionId) {
-                opt.style.display = '';
-            } else {
-                opt.style.display = 'none';
-            }
-        }
-        etSelect.value = '';
+function filterET() {
+    var sessionId = document.getElementById('session_id').value;
+    var etSelect = document.getElementById('et_id');
+    for (var i = 1; i < etSelect.options.length; i++) {
+        var opt = etSelect.options[i];
+        opt.style.display = (!sessionId || opt.getAttribute('data-session') === sessionId) ? '' : 'none';
     }
-    
-    // Run on load to set initial state if a session is already selected
-    document.addEventListener("DOMContentLoaded", function() {
-        if (document.getElementById('session_id').value) {
-            var selectedEt = "{{ search_et_id or '' }}";
-            filterET();
-            if (selectedEt) {
-                document.getElementById('et_id').value = selectedEt;
-            }
-        }
-    });
+    etSelect.value = '';
+}
+document.addEventListener("DOMContentLoaded", function() {
+    if (document.getElementById('session_id').value) {
+        var selectedEt = "{{ search_et_id or '' }}";
+        filterET();
+        if (selectedEt) document.getElementById('et_id').value = selectedEt;
+    }
+});
 </script>
-
 {% endblock %}

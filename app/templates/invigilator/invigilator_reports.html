@@ -57,7 +57,8 @@
         <tr>
             <td colspan="2"></td>
             <td colspan="4" style="padding-top: 15px; white-space: nowrap;">
-                <button type="submit" class="btn btn-save" style="padding: 2px 15px;">PRINT REPORT</button>
+                <button type="submit" class="btn btn-save" style="padding: 2px 15px;">VIEW / PRINT REPORT</button>
+                <button type="button" class="btn btn-reset" onclick="window.location.href='{{ url_for('invigilator.invigilator_reports') }}'" style="margin-left: 8px;">RESET</button>
             </td>
         </tr>
         </form>

@@ -44,8 +44,9 @@
         </tr>
         <tr>
             <td colspan="7" style="text-align: center; padding-top: 15px;">
-                <button type="submit" class="btn btn-save">SEARCH</button>
-                <button type="button" class="btn btn-reset" onclick="window.location.href='{{ url_for('reports.modify_personal_information_request') }}'">RESET</button>
+                <button type="submit" name="action" value="view" class="btn btn-save">VIEW</button>
+                <button type="submit" name="action" value="export" class="btn btn-save" style="background:#17a2b8; border-color:#17a2b8; margin-left: 6px;">EXPORT</button>
+                <button type="button" class="btn btn-reset" onclick="window.location.href='{{ url_for('reports.modify_personal_information_request') }}'" style="margin-left: 6px;">RESET</button>
             </td>
         </tr>
         </form>
@@ -53,19 +54,25 @@
 </table>
 
 {% if records %}
+<form method="POST">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+<input type="hidden" name="session_id" value="{{ form_data.session_id }}"/>
+<input type="hidden" name="degree_id" value="{{ form_data.degree_id }}"/>
+<input type="hidden" name="personal_info" value="{{ form_data.personal_info }}"/>
 <div class="tablesubheading">Modification Requests ({{ records|length }} records)</div>
 <table class="grid-table">
     <thead>
         <tr>
-            <th>S.No</th>
-            <th>Reg No</th>
+            <th>S.No.</th>
+            <th>Registration No.</th>
             <th>Candidate Name</th>
             <th>Degree</th>
-            <th>Info Type</th>
+            <th>Description</th>
             <th>Old Value</th>
             <th>New Value</th>
             <th>Status</th>
             <th>Request Date</th>
+            <th>Check &amp; Approve</th>
         </tr>
     </thead>
     <tbody>
@@ -80,10 +87,21 @@
             <td style="font-weight: bold; color: #2563eb;">{{ row.NewValue }}</td>
             <td style="text-align: center; font-weight: bold; color: {% if row.Status == 'Approved' %}green{% elif row.Status == 'Pending Approval' %}#d97706{% else %}#ef4444{% endif %};">{{ row.Status }}</td>
             <td style="text-align: center;">{{ row.RequestDate }}</td>
+            <td style="text-align: center;">
+                {% if not row.IsModify %}
+                <input type="checkbox" name="approve_ids" value="{{ row.mod_id }}">
+                {% else %}
+                <span style="color: green; font-weight: bold;">&#10003;</span>
+                {% endif %}
+            </td>
         </tr>
         {% endfor %}
     </tbody>
 </table>
+<div style="text-align: center; margin-top: 10px;">
+    <button type="submit" name="action" value="process" class="btn btn-save" onclick="return confirm('Approve & Process selected personal information modification requests?');">PROCESS SELECTED</button>
+</div>
+</form>
 {% elif request.method == 'POST' %}
 <div style="text-align: center; font-weight: bold; margin-top: 20px; color: #d9534f;">No Records Found !</div>
 {% endif %}

@@ -3,6 +3,7 @@ from app import db
 from sqlalchemy import text
 import io
 from app.utils_pdf import render_to_pdf
+from app.security import escape_html_cell, safe_download_filename
 from datetime import datetime
 
 merit_reports_bp = Blueprint('merit_reports', __name__, url_prefix='/merit-reports')
@@ -140,19 +141,19 @@ def download_document(pkid):
     if not doc:
         return "Document not found", 404
 
-    file_name = doc['AttachmentFileName']
+    file_name = os.path.basename((doc['AttachmentFileName'] or '').strip())
     
-    # Try to locate the file in local Uploads directory (assuming user might have mapped it)
-    # Common paths where the physical Uploads folder might be placed by the user
+    # Try to locate the file in local Uploads directory (path-traversal safe)
     possible_upload_dirs = [
         os.path.join(current_app.root_path, '..', 'Uploads', 'CandidateDocuments'),
         os.path.join(current_app.root_path, 'static', 'uploads'),
         os.path.join('C:\\', 'inetpub', 'wwwroot', 'Preadm', 'Uploads', 'CandidateDocuments')
     ]
     
-    for upload_dir in possible_upload_dirs:
-        if os.path.exists(os.path.join(upload_dir, file_name)):
-            return send_from_directory(upload_dir, file_name)
+    if file_name:
+        for upload_dir in possible_upload_dirs:
+            if os.path.isfile(os.path.join(upload_dir, file_name)):
+                return send_from_directory(upload_dir, file_name)
 
     # Fallback: Generate a PDF response as a placeholder indicating the file is missing locally
     context = {"reg_id": pkid, "title": f"Document Missing Locally: {doc['AttachmentName']}", "current_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
@@ -160,7 +161,8 @@ def download_document(pkid):
     if pdf_bytes:
         response = make_response(pdf_bytes)
         response.headers['Content-Type'] = 'application/pdf'
-        response.headers['Content-Disposition'] = f'inline; filename="{doc["AttachmentName"]}"'
+        dl_name = safe_download_filename(doc["AttachmentName"], f"document_{pkid}.pdf")
+        response.headers['Content-Disposition'] = f'inline; filename="{dl_name}"'
         return response
         
     return "Error generating document view", 500
@@ -326,11 +328,11 @@ def filled_vacant_seat():
                     for index, row in enumerate(results):
                         bg_color = "White" if index % 2 == 0 else "#F7F6F3"
                         html += f'<tr style="background-color:{bg_color}; color:#333333; text-align:center; height:25px;">'
-                        html += f'<td>{row["Degree"]}</td><td>{row["AllotedCollege"]}</td><td>{row["CutOff"]}</td><td>{row["Specialization"]}</td><td>{row["seat"]}</td>'
+                        html += f'<td>{escape_html_cell(row["Degree"])}</td><td>{escape_html_cell(row["AllotedCollege"])}</td><td>{escape_html_cell(row["CutOff"])}</td><td>{escape_html_cell(row["Specialization"])}</td><td>{escape_html_cell(row["seat"])}</td>'
                         if is_vacant:
-                            html += f'<td>{row["VacantSeat"]}</td>'
+                            html += f'<td>{escape_html_cell(row["VacantSeat"])}</td>'
                         else:
-                            html += f'<td>{row.get("FilledSeat", 0)}</td><td>{row.get("UnfilledSeat", 0)}</td>'
+                            html += f'<td>{escape_html_cell(row.get("FilledSeat", 0))}</td><td>{escape_html_cell(row.get("UnfilledSeat", 0))}</td>'
                         html += '</tr>'
                         
                     html += "</table></body></html>"
@@ -427,13 +429,13 @@ def student_upward_upgradation():
                     bg_color = "White" if index % 2 == 0 else "#F7F6F3"
                     html += f'<tr style="background-color:{bg_color}; color:#333333; text-align:center; height:25px;">'
                     html += f'<td>{index + 1}</td>'
-                    html += f'<td style="text-align:left;">{student.student_name}</td>'
-                    html += f'<td>{student.regno}</td>'
-                    html += f'<td style="text-align:left;">{student.degree_name}</td>'
-                    html += f'<td style="text-align:left;">{student.college_name}</td>'
-                    html += f'<td>{student.is_upward}</td>'
-                    html += f'<td>{student.is_withdraw}</td>'
-                    html += f'<td>{student.cutoff}</td>'
+                    html += f'<td style="text-align:left;">{escape_html_cell(student.student_name)}</td>'
+                    html += f'<td>{escape_html_cell(student.regno)}</td>'
+                    html += f'<td style="text-align:left;">{escape_html_cell(student.degree_name)}</td>'
+                    html += f'<td style="text-align:left;">{escape_html_cell(student.college_name)}</td>'
+                    html += f'<td>{escape_html_cell(student.is_upward)}</td>'
+                    html += f'<td>{escape_html_cell(student.is_withdraw)}</td>'
+                    html += f'<td>{escape_html_cell(student.cutoff)}</td>'
                     html += '</tr>'
                 html += "</table></body></html>"
                 
@@ -539,15 +541,15 @@ def final_seat_allocation():
                 bg_color = "White" if index % 2 == 0 else "#F8F8F8"
                 html += f'<tr class="dgitem-style" style="background-color:{bg_color};">'
                 html += f'<td>{index + 1}</td>'
-                html += f'<td>{row["regno"]}</td>'
-                html += f'<td>{row["Name"]}</td>'
-                html += f'<td>{row["Category"] or ""}</td>'
-                html += f'<td>{row["Degree"] or ""}</td>'
-                html += f'<td>{row["collegeName"] or ""}</td>'
-                html += f'<td>{row["cutoff"] or ""}</td>'
-                html += f'<td>{row["AllottedCategory"] or ""}</td>'
-                html += f'<td>{row["AllottedCollege"] or ""}</td>'
-                html += f'<td>{row["AllotedSpecialization"] or ""}</td>'
+                html += f'<td>{escape_html_cell(row["regno"])}</td>'
+                html += f'<td>{escape_html_cell(row["Name"])}</td>'
+                html += f'<td>{escape_html_cell(row["Category"])}</td>'
+                html += f'<td>{escape_html_cell(row["Degree"])}</td>'
+                html += f'<td>{escape_html_cell(row["collegeName"])}</td>'
+                html += f'<td>{escape_html_cell(row["cutoff"])}</td>'
+                html += f'<td>{escape_html_cell(row["AllottedCategory"])}</td>'
+                html += f'<td>{escape_html_cell(row["AllottedCollege"])}</td>'
+                html += f'<td>{escape_html_cell(row["AllotedSpecialization"])}</td>'
                 html += '</tr>'
                 
             html += "</table></div></body></html>"
@@ -686,18 +688,18 @@ def collegewise_departmentwise():
                     bg_color = "White" if index % 2 == 0 else "#F8F8F8"
                     html += f'<tr class="dgitem-style" style="background-color:{bg_color};">'
                     html += f'<td>{index + 1}</td>'
-                    html += f'<td>{row["Session"] or ""}</td>'
-                    html += f'<td>{row["Degree"] or ""}</td>'
-                    html += f'<td>{row["College"] or ""}</td>'
-                    html += f'<td>{row["Cutoff"] or ""}</td>'
-                    html += f'<td>{row["RegistrationNo"]}</td>'
-                    html += f'<td>{row["Name"]}</td>'
-                    html += f'<td>{row["FatherName"] or ""}</td>'
-                    html += f'<td>{row["ETMarks"] or ""}</td>'
-                    html += f'<td>{row["Lastqualifiedmarks"] or ""}</td>'
-                    html += f'<td>{row["OldAllotment"] or "&nbsp;"}</td>'
-                    html += f'<td>{row["NewAllotement"] or ""}</td>'
-                    html += f'<td>{row["Status"] or ""}</td>'
+                    html += f'<td>{escape_html_cell(row["Session"])}</td>'
+                    html += f'<td>{escape_html_cell(row["Degree"])}</td>'
+                    html += f'<td>{escape_html_cell(row["College"])}</td>'
+                    html += f'<td>{escape_html_cell(row["Cutoff"])}</td>'
+                    html += f'<td>{escape_html_cell(row["RegistrationNo"])}</td>'
+                    html += f'<td>{escape_html_cell(row["Name"])}</td>'
+                    html += f'<td>{escape_html_cell(row["FatherName"])}</td>'
+                    html += f'<td>{escape_html_cell(row["ETMarks"])}</td>'
+                    html += f'<td>{escape_html_cell(row["Lastqualifiedmarks"])}</td>'
+                    html += f'<td>{escape_html_cell(row["OldAllotment"], "&nbsp;")}</td>'
+                    html += f'<td>{escape_html_cell(row["NewAllotement"])}</td>'
+                    html += f'<td>{escape_html_cell(row["Status"])}</td>'
                     html += '</tr>'
                     
                 html += "</table></div></body></html>"

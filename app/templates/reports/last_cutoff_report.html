@@ -54,8 +54,9 @@
         </tr>
         <tr>
             <td colspan="7" style="text-align: center; padding-top: 15px;">
-                <button type="submit" class="btn btn-save">SEARCH</button>
-                <button type="button" class="btn btn-reset" onclick="window.location.href='{{ url_for('reports.last_cutoff_report') }}'">RESET</button>
+                <button type="submit" name="action" value="view" class="btn btn-save">VIEW</button>
+                <button type="submit" name="action" value="print" class="btn btn-save" style="background:#c62828; border-color:#b71c1c; margin-left: 6px;">PRINT (PDF)</button>
+                <button type="button" class="btn btn-reset" onclick="window.location.href='{{ url_for('reports.last_cutoff_report') }}'" style="margin-left: 6px;">RESET</button>
             </td>
         </tr>
         </form>

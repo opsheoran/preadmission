@@ -1,6 +1,36 @@
-﻿*.bak
-*.zip
-__pycache__/
-*.pyc
-.venv/
+﻿# Environment & Secrets
 .env
+.env.*
+instance/.secret_key
+
+# Python Virtual Environment & Caches
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Runtime Data, Logs & Local SQLite Scratch DBs
+logs/
+*.db
+
+# Backups & Test Artifacts
+*.bak
+*_bak.html
+*.zip
+app/static/img/test.pdf
+/premium_style.css
+
+# Downloaded Live HTML Reference Captures & Root Sample Exports
+/*.html
+/*_files/
+/*.pdf
+/*.xls
+/Merit Reports/
+/Online admission/
+/Reports/
+/Transactions/
+/answer key/
+/configuration Process/
+/invigilator/
+/seat allotment process/

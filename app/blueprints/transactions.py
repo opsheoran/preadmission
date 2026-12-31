@@ -195,41 +195,78 @@ def apply_for_upward():
 @transactions_bp.route('/print-admission-letter/<int:reg_id>')
 def print_admission_letter(reg_id):
     from flask import send_file
+    from app.security import safe_download_filename
     import sys
     import os
-    sys.path.insert(0, os.path.abspath('D:/Preadmission'))
+    base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+    if base_dir not in sys.path:
+        sys.path.insert(0, base_dir)
     from tools.pdf_generator import generate_admission_letter
-    
+
     student_data = {}
     if _db_ping():
         stmt = text("""
-            SELECT m.regno, m.rollno, m.s_name, m.s_surname, m.f_name, 
-                   cat.Description as category,
-                   mt.AllottedCategory as allotted_category,
-                   CONCAT(c.collegename, ' / ', d.description, ' / ', mt.AllottedSpecialisation) as programme
+            SELECT TOP 1
+                m.regno,
+                COALESCE(NULLIF(CAST(mt.RollNo AS VARCHAR(50)), ''), NULLIF(CAST(m.rollno AS VARCHAR(50)), '')) AS rollno,
+                LTRIM(RTRIM(ISNULL(m.s_name, '') + ' ' + ISNULL(m.s_surname, ''))) AS full_name,
+                m.f_name,
+                COALESCE(NULLIF(mt.Category, ''), cat.Description, 'GENERAL') AS category,
+                COALESCE(NULLIF(mt.AllottedCategory, ''), 'GENERAL') AS allotted_category,
+                c.CollegeName AS parent_college,
+                sc.collegename AS campus_college,
+                COALESCE(d.description, d_r.description, '') AS degree_desc,
+                COALESCE(mt.AllottedSpecialisation, '') AS specialisation,
+                mt.ProcessStatus,
+                mt.Isupward
             FROM PA_Merit_Trn mt
             JOIN PA_Registration_Mst m ON mt.fk_regid = m.pk_regid
-            LEFT JOIN PA_StudentCategory_Mst cat ON m.fk_stucatid_cast = cat.Pk_StuCatId   
+            LEFT JOIN PA_StudentCategory_Mst cat ON m.fk_stucatid_cast = cat.Pk_StuCatId
             LEFT JOIN PA_College_Mst c ON mt.Fk_CollegeID = c.Pk_CollegeID
+            LEFT JOIN SMS_College_Mst sc ON mt.fk_allotedcollegeid = sc.pk_collegeid
             LEFT JOIN PA_Merit_Mst mm ON mt.Fk_MeritID = mm.Pk_MeritID
             LEFT JOIN ACD_Degree_Mst d ON mm.Fk_DegreeID = d.pk_degreeid
+            LEFT JOIN ACD_Degree_Mst d_r ON m.fk_dtypeid = d_r.pk_degreeid
             WHERE m.pk_regid = :reg_id
+            ORDER BY mt.Pk_MeritTrnID DESC
         """)
         row = db.session.execute(stmt, {"reg_id": reg_id}).mappings().first()
         if row:
-            name = (row.get("s_name") or "") + " " + (row.get("s_surname") or "")
+            p_col = (row.get('parent_college') or '').strip()
+            c_col = (row.get('campus_college') or '').strip()
+            deg = (row.get('degree_desc') or '').strip()
+            spec = (row.get('specialisation') or '').strip()
+            prog_parts = []
+            if p_col:
+                prog_parts.append(p_col)
+            if c_col and c_col.lower() != p_col.lower():
+                prog_parts.append(c_col)
+            if deg:
+                prog_parts.append(deg)
+            if spec:
+                prog_parts.append(spec)
+
+            pstatus = (row.get('ProcessStatus') or '').strip().upper()
+            is_upw = (row.get('Isupward') or '').strip().upper()
+            if pstatus == 'N' or is_upw == 'N':
+                upward_consent = 'not accept'
+            else:
+                upward_consent = 'accept'
+
             student_data = {
                 'regno': row.get('regno'),
                 'rollno': row.get('rollno'),
-                'name': name.strip(),
+                'name': (row.get('full_name') or '').strip(),
                 'father_name': row.get('f_name'),
                 'category': row.get('category'),
                 'allotted_category': row.get('allotted_category'),
-                'programme': row.get('programme')
+                'programme': ' / '.join(prog_parts),
+                'upward_consent': upward_consent,
             }
-            
+
     pdf_buffer = generate_admission_letter(student_data)
-    return send_file(pdf_buffer, download_name=f"admission_letter_{reg_id}.pdf", as_attachment=False, mimetype='application/pdf')
+    fname = safe_download_filename(f"Admission_Letter_{reg_id}.pdf", "Admission_Letter.pdf")
+    return send_file(pdf_buffer, download_name=fname, as_attachment=False, mimetype='application/pdf')
 
 # 2. Candidate Marks Upload
 @transactions_bp.route('/candidate-marks-upload', methods=['GET', 'POST'])
@@ -1853,7 +1890,7 @@ def student_edit_part1(id):
     
     sessions, _, _, _ = get_common_masters()
     categories = safe_all(lambda: db.session.execute(text("SELECT Pk_StuCatId as id, Description as name FROM PA_StudentCategory_Mst ORDER BY Description")).mappings().all(), [])
-    religions = safe_all(lambda: db.session.execute(text("SELECT Pk_ReligionId as id, Description as name FROM PA_Religion_Mst")).mappings().all(), [])
+    religions = safe_all(lambda: db.session.execute(text("SELECT pk_religionid as id, religiontype as name FROM Religion_Mst ORDER BY religiontype")).mappings().all(), [])
     
     student = None
     if _db_ping():

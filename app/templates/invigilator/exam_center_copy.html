@@ -73,12 +73,15 @@
                     <table class="grid-table" style="margin-top: 10px;">
                         <thead>
                             <tr style="position: sticky; top: 0; z-index: 1;">
-                                <th style="width: 10%; text-align: center;">
+                                <th style="width: 6%; text-align: center;">S.No.</th>
+                                <th style="width: 8%; text-align: center;">
                                     <input type="checkbox" id="chkAll" onchange="toggleAll(this)"> All
                                 </th>
-                                <th>Center Name</th>
-                                <th>Code</th>
-                                <th>Rooms Count</th>
+                                <th>Exam Center Name</th>
+                                <th style="width: 10%; text-align: center;">Order By</th>
+                                <th style="width: 12%; text-align: center;">Code</th>
+                                <th style="width: 12%; text-align: center;">Total Room</th>
+                                <th style="width: 14%; text-align: center;">Total Capacity</th>
                             </tr>
                         </thead>
                         <tbody id="centersListBody">
@@ -114,9 +117,11 @@
         {
             id: {{ c.id }},
             et_id: {{ c.fk_et_id if c.fk_et_id else 'null' }},
-            name: "{{ c.name|replace('"', '\\"') }}",
-            code: "{{ c.code if c.code else '' }}",
-            rooms: {{ c.rooms|length }}
+            name: {{ (c.name or '')|tojson }},
+            order_by: {{ c.order_by or 0 }},
+            code: {{ (c.code or '')|tojson }},
+            rooms: {{ c.rooms|length }},
+            capacity: {{ c.rooms|sum(attribute='room_capacity') or 0 }}
         }{% if not loop.last %},{% endif %}
         {% endfor %}
     ];
@@ -156,19 +161,22 @@
         const filteredCenters = allCenters.filter(c => c.et_id == sourceEtId);
         
         if (filteredCenters.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="4" style="text-align: center;">No centers found for the selected Entrance Test.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="7" style="text-align: center;">No centers found for the selected Entrance Test.</td></tr>';
             return;
         }
 
-        filteredCenters.forEach(c => {
+        filteredCenters.forEach((c, idx) => {
             const tr = document.createElement('tr');
             tr.innerHTML = `
+                <td style="text-align: center;">${idx + 1}</td>
                 <td style="text-align: center;">
                     <input type="checkbox" name="center_ids" value="${c.id}" class="center-chk">
                 </td>
                 <td>${c.name}</td>
-                <td>${c.code}</td>
+                <td style="text-align: center;">${c.order_by}</td>
+                <td style="text-align: center;">${c.code}</td>
                 <td style="text-align: center;">${c.rooms}</td>
+                <td style="text-align: center;">${c.capacity}</td>
             `;
             tbody.appendChild(tr);
         });

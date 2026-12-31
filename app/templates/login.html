@@ -83,9 +83,18 @@
         <div style="font-family: 'Times New Roman', Times, serif; font-size: 20px; font-weight: bold; color: var(--primary-color); margin-bottom: 5px;">
             CCS Haryana Agricultural University
         </div>
-        <div style="font-size: 14px; font-weight: bold; color: #666; margin-bottom: 25px; text-transform: uppercase; border-bottom: 1px solid #ddd; padding-bottom: 10px;">
+        <div style="font-size: 14px; font-weight: bold; color: #666; margin-bottom: 20px; text-transform: uppercase; border-bottom: 1px solid #ddd; padding-bottom: 10px;">
             Pre Admission Portal
         </div>
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% if messages %}
+            {% for cat, msg in messages %}
+              <div style="background: {{ '#fdecea' if cat == 'error' else '#e8f5e9' }}; color: {{ '#b71c1c' if cat == 'error' else '#1b5e20' }}; border: 1px solid {{ '#f5c6cb' if cat == 'error' else '#c3e6cb' }}; padding: 8px 10px; border-radius: 4px; margin-bottom: 15px; font-size: 13px; text-align: left;">
+                {{ msg }}
+              </div>
+            {% endfor %}
+          {% endif %}
+        {% endwith %}
         <form method="POST">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
             <div class="form-group">

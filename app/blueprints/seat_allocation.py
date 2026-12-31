@@ -3,7 +3,16 @@ from app import db
 from app.models import (AcademicSession, Degree, DegreeType, CollegeCategory,
                          UniversitySpecialization, PA_ET_Master, PA_Exam_Center_Mst,
                          PA_Exam_Center_Trn, UM_Users_Mst)
-from sqlalchemy import text
+from sqlalchemy import text, bindparam
+from app.security import sanitize_excel_cell, safe_download_filename
+from app.pdf_seat_allocation_generator import (
+    build_seat_allotment_details_pdf,
+    build_exam_center_report_pdf,
+    build_exam_center_display_report_pdf,
+    build_exam_center_door_placards_pdf,
+    build_exam_center_detail_report_pdf,
+    build_admit_card_pdf,
+)
 import json
 import io
 from collections import defaultdict
@@ -489,49 +498,11 @@ def get_unallotted_candidates():
 #  OLD SEAT ALLOTMENT ROUTE & PDF (PRESERVED EXACTLY AS IS)
 # ─────────────────────────────────────────────────────────────
 def _pdf_seat_allotment_details(et_name, center_name, session_id, et_id, center_id, room_filter=None):
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=1.5*cm, rightMargin=1.5*cm,
-                            topMargin=5.5*cm, bottomMargin=1.5*cm)
-    st = _styles(); els = []
-    try:
-        sql = """SELECT r.regno, r.s_name, r.f_name, s.Specialization, rm.RoomNo, d.SeatNo, d.RollNo
-                 FROM PA_SeatAllotment_Details d
-                 INNER JOIN PA_Registration_Mst r ON d.fk_regid = r.pk_regid
-                 INNER JOIN PA_Exam_Center_Trn rm ON d.fk_roomId = rm.pk_id
-                 LEFT JOIN PA_Specialization_mst s ON r.fk_SId = s.Pk_SID
-                 WHERE d.Fk_ETID = :etid AND d.fk_examCenterId = :cid AND d.fk_sessionid = :sid"""
-        params = {'etid': et_id, 'cid': center_id, 'sid': session_id}
-        if room_filter: sql += " AND d.fk_roomId = :roomid"; params['roomid'] = room_filter
-        sql += " ORDER BY rm.RoomNo, d.SeatNo"
-        rows = db.session.execute(text(sql), params).fetchall()
-        rooms_map = defaultdict(list)
-        for row in rows:
-            rooms_map[row.RoomNo].append({'reg_no': row.regno, 'name': row.s_name, 'father_name': row.f_name,
-                                           'subject': row.Specialization or '', 'seat': row.SeatNo, 'roll_no': row.RollNo})
-    except Exception as e:
-        print(f"Error fetching real candidates for PDF: {e}"); rooms_map = {}
-    if not rooms_map:
-        els.append(Paragraph("No records found.", st['normal']))
-    else:
-        col_w = [1.2*cm, 2.5*cm, 4.2*cm, 4.2*cm, 2.5*cm, 1.5*cm, 1.8*cm]
-        for room_no, clist in sorted(rooms_map.items()):
-            els.append(Paragraph(f"Room.No: &nbsp;&nbsp; {room_no}", ParagraphStyle('rm', fontName='Helvetica-Bold', fontSize=12, spaceAfter=8)))
-            hdr = [['Sr.No','Reg.No','Name','Father Name','Specialization','Seat.No','RollNo']]
-            rows_data = hdr + [[str(idx), str(c.get('reg_no','')),
-                                 Paragraph(c.get('name',''), st['normal']), Paragraph(c.get('father_name',''), st['normal']),
-                                 Paragraph(c.get('subject',''), st['normal']), str(c.get('seat','')), str(c.get('roll_no',''))]
-                                for idx, c in enumerate(clist, 1)]
-            t = Table(rows_data, colWidths=col_w, repeatRows=1); ts = _grid_style()
-            ts.add('ALIGN',(0,1),(1,-1),'CENTER'); ts.add('ALIGN',(5,1),(6,-1),'CENTER')
-            t.setStyle(ts); els.append(t); els.append(Spacer(1,15))
-    title_info = {'title': 'Seat Allotment Details', 'center': center_name}
-    doc.build(els, canvasmaker=NumberedCanvas,
-              onFirstPage=lambda cv, dc: _header_footer(cv, dc, title_info),
-              onLaterPages=lambda cv, dc: _header_footer(cv, dc, title_info))
-    buf.seek(0)
-    resp = make_response(buf.getvalue())
+    pdf_bytes = build_seat_allotment_details_pdf(et_name, center_name, session_id, et_id, center_id, room_filter=room_filter)
+    resp = make_response(pdf_bytes)
     resp.headers['Content-Type'] = 'application/pdf'
-    resp.headers['Content-Disposition'] = 'inline; filename="Seat_Allotment_Details.pdf"'
+    fname = safe_download_filename(f"Seat_Allotment_Details_{center_id or 'all'}.pdf", "Seat_Allotment_Details.pdf")
+    resp.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
     return resp
 
 @seat_allocation_bp.route('/seat-allotment', methods=['GET', 'POST'])
@@ -613,22 +584,42 @@ def seat_allotment():
             sid = request.form.get('session_id', type=int); et_id = request.form.get('allotted_et_id', type=int); reg_nos = request.form.getlist('cand_sel')
             if sid and et_id and reg_nos:
                 try:
-                    placeholders = ', '.join(f"'{r}'" for r in reg_nos if r.isalnum())
-                    if placeholders:
-                        rows = db.session.execute(text(f"SELECT pk_regid, regno, s_name FROM PA_Registration_Mst WHERE regno IN ({placeholders})")).fetchall()
-                        msg_parts = []
-                        reg_ids = []
-                        for r in rows:
-                            reg_ids.append(r[0])
-                            msg_parts.append(f"{r[1]} - {r[2]}")
+                    clean_reg_nos = [r.strip() for r in reg_nos if r and r.strip().isalnum()]
+                    if clean_reg_nos:
+                        sel_stmt = text(
+                            "SELECT pk_regid, regno, s_name FROM PA_Registration_Mst WHERE regno IN :reg_nos"
+                        ).bindparams(bindparam('reg_nos', expanding=True))
+                        rows = db.session.execute(sel_stmt, {'reg_nos': clean_reg_nos}).fetchall()
+                        reg_ids = [int(r[0]) for r in rows]
 
                         if reg_ids:
-                            ids_str = ', '.join(map(str, reg_ids))
-                            db.session.execute(text(f"UPDATE PA_Registration_Mst SET rollno = NULL WHERE pk_regid IN ({ids_str})"))
-                            db.session.execute(text(f"UPDATE PA_SeatAllotment_Details SET fk_roomId = NULL, SeatNo = NULL, RollNo = NULL WHERE Fk_ETID = :etid AND fk_sessionid = :sid AND fk_regid IN ({ids_str})"), {'etid': et_id, 'sid': sid})
+                            upd1 = text(
+                                "UPDATE PA_Registration_Mst SET rollno = NULL WHERE pk_regid IN :reg_ids"
+                            ).bindparams(bindparam('reg_ids', expanding=True))
+                            upd2 = text(
+                                "UPDATE PA_SeatAllotment_Details SET fk_roomId = NULL, SeatNo = NULL, RollNo = NULL "
+                                "WHERE Fk_ETID = :etid AND fk_sessionid = :sid AND fk_regid IN :reg_ids"
+                            ).bindparams(bindparam('reg_ids', expanding=True))
+                            db.session.execute(upd1, {'reg_ids': reg_ids})
+                            db.session.execute(upd2, {'etid': et_id, 'sid': sid, 'reg_ids': reg_ids})
                             db.session.commit()
                             flash(f"{len(reg_ids)} student(s) unprocessed successfully.", "success")
                 except Exception as e: db.session.rollback(); flash(f'Error: {e}', 'error')
+        elif action == 'generate_allotment_pdf':
+            sid = request.form.get('session_id', type=int)
+            et_id = request.form.get('allotted_et_id', type=int) or request.form.get('et_id', type=int)
+            center_id = request.form.get('allotted_exam_center_id', type=int) or request.form.get('exam_center_id', type=int)
+            room_id = request.form.get('allotted_room_id', type=int)
+            if not sid or not et_id or not center_id:
+                flash('Please select Academic Session, ET Type, and Exam Centre to print Seat Allotment Details.', 'error')
+            else:
+                et_obj = PA_ET_Master.query.get(et_id)
+                ctr_obj = PA_Exam_Center_Mst.query.get(center_id)
+                return _pdf_seat_allotment_details(
+                    et_obj.description if et_obj else '',
+                    ctr_obj.name if ctr_obj else '',
+                    sid, et_id, center_id, room_filter=room_id,
+                )
         return redirect(url_for('seat_allocation.seat_allotment'))
     
     sessions = AcademicSession.query.filter_by(is_active=True).order_by(AcademicSession.id.desc()).all()
@@ -639,22 +630,50 @@ def seat_allotment():
 # ─────────────────────────────────────────────────────────────
 
 def _pdf_exam_center_report(session_name, et_name, et_id=None, session_id=None):
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4,
-                            leftMargin=1.5*cm, rightMargin=1.5*cm,
-                            topMargin=1.5*cm, bottomMargin=1.5*cm)
-    st = _styles()
-    els = []
-    _univ_header(els, st)
-    
-    title_text = f"List of Centers ({et_name}) {session_name}"
-    els.append(Paragraph(f"<b>{title_text}</b>", st['title']))
-    els.append(Spacer(1, 10))
+    pdf_bytes = build_exam_center_report_pdf(session_name, et_name, et_id=et_id, session_id=session_id)
+    resp = make_response(pdf_bytes)
+    resp.headers['Content-Type'] = 'application/pdf'
+    fname = safe_download_filename(f"Exam_Center_Report_{et_id or 'all'}.pdf", "Exam_Center_Report.pdf")
+    resp.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
+    return resp
+
+
+def _excel_exam_center_report(session_name, et_name, et_id=None, session_id=None):
+    """Export List of Exam Centers summary to Excel (matching Exam Center Report.pdf)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Exam Centers"
+
+    thin = Side(border_style="thin", color="000000")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    hdr_fill = PatternFill(start_color="2B547E", end_color="2B547E", fill_type="solid")
+    tot_fill = PatternFill(start_color="E8EEF5", end_color="E8EEF5", fill_type="solid")
+
+    ws.merge_cells('A1:D1')
+    ws['A1'] = "CCS Haryana Agricultural University, Hisar"
+    ws['A1'].font = Font(bold=True, size=13)
+    ws['A1'].alignment = Alignment(horizontal="center")
+
+    ws.merge_cells('A2:D2')
+    ws['A2'] = f"List of Centers ({et_name}) - {session_name}"
+    ws['A2'].font = Font(bold=True, size=11)
+    ws['A2'].alignment = Alignment(horizontal="center")
+
+    headers = ['Sr. No.', 'Name of the Centre', 'Total No. of Candidates', 'Total No. of Rooms']
+    for col_idx, h in enumerate(headers, 1):
+        c = ws.cell(row=4, column=col_idx, value=h)
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = hdr_fill
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = border
 
     sql = """
-        SELECT 
-            c.pk_examCenterId, 
-            c.Name, 
+        SELECT
+            c.pk_examCenterId,
+            c.Name,
             (SELECT COUNT(*) FROM PA_Exam_Center_Trn t WHERE t.fk_examCenterId = c.pk_examCenterId) as room_count,
             (SELECT COUNT(*) FROM PA_SeatAllotment_Details d WHERE d.fk_examCenterId = c.pk_examCenterId AND d.Fk_ETID = :et_id AND d.fk_sessionid = :sid) as cand_count
         FROM PA_Exam_Center_Mst c
@@ -662,29 +681,41 @@ def _pdf_exam_center_report(session_name, et_name, et_id=None, session_id=None):
         ORDER BY c.OrderBy
     """
     results = db.session.execute(text(sql), {'et_id': et_id, 'sid': session_id}).fetchall() if (et_id and session_id) else []
-    
-    hdr = [['Sr. No.', 'Name of the Centre', 'Total No. of candidates', 'Total No. of Rooms']]
-    rows = []
+
+    row_idx = 5
+    tot_cands = 0
+    tot_rooms = 0
     for i, r in enumerate(results, 1):
-        rows.append([str(i), Paragraph(r.Name, st['normal']), str(r.cand_count), str(r.room_count)])
-    
-    if not rows:
-        rows = [['', 'No exam centers found for the selected ET and session.', '', '']]
+        cands = int(r.cand_count or 0)
+        rooms = int(r.room_count or 0)
+        tot_cands += cands
+        tot_rooms += rooms
+        vals = [i, sanitize_excel_cell(r.Name), cands, rooms]
+        for col_idx, v in enumerate(vals, 1):
+            cell = ws.cell(row=row_idx, column=col_idx, value=v)
+            cell.border = border
+            cell.alignment = Alignment(horizontal="left" if col_idx == 2 else "center")
+        row_idx += 1
 
-    col_w = [1.5*cm, 10.5*cm, 3.5*cm, 2.5*cm]
-    t = Table(hdr + rows, colWidths=col_w, repeatRows=1)
-    ts = _grid_style()
-    ts.add('ALIGN', (0,0), (0,-1), 'CENTER')
-    ts.add('ALIGN', (2,0), (-1,-1), 'CENTER')
-    ts.add('FONTNAME', (0,0), (-1,0), 'Helvetica-Bold')
-    t.setStyle(ts)
-    els.append(t)
+    # Grand Total row
+    for col_idx, v in enumerate(['', 'TOTAL', tot_cands, tot_rooms], 1):
+        cell = ws.cell(row=row_idx, column=col_idx, value=v)
+        cell.font = Font(bold=True)
+        cell.fill = tot_fill
+        cell.border = border
+        cell.alignment = Alignment(horizontal="right" if col_idx == 2 else "center")
 
-    doc.build(els)
+    ws.column_dimensions['A'].width = 10
+    ws.column_dimensions['B'].width = 52
+    ws.column_dimensions['C'].width = 24
+    ws.column_dimensions['D'].width = 22
+
+    buf = io.BytesIO()
+    wb.save(buf)
     buf.seek(0)
     resp = make_response(buf.getvalue())
-    resp.headers['Content-Type']        = 'application/pdf'
-    resp.headers['Content-Disposition'] = f'inline; filename="Exam_Center_Report_{et_id}.pdf"'
+    resp.headers['Content-Type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    resp.headers['Content-Disposition'] = f'attachment; filename="{safe_download_filename(f"Exam_Center_Report_{et_id}.xlsx")}"'
     return resp
 
 def _excel_exam_center_detail_report(session_name, et_name, center_name, session_id, et_id, center_id):
@@ -904,9 +935,9 @@ def _excel_exam_center_distribution_pattern(session_name, et_name, center_name, 
 
 def _pdf_exam_center_distribution_pattern(session_name, et_name, center_name, session_id=None, et_id=None, center_id=None, et_date_str='N/A'):
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4,
+    doc = SimpleDocTemplate(buf, pagesize=landscape(A4),
                             leftMargin=0.5*inch, rightMargin=0.5*inch,
-                            topMargin=0.5*inch, bottomMargin=0.5*inch)
+                            topMargin=0.45*inch, bottomMargin=0.45*inch)
     st = _styles()
     els = []
 
@@ -939,7 +970,7 @@ def _pdf_exam_center_distribution_pattern(session_name, et_name, center_name, se
         Paragraph(f"<b>Time :</b> &nbsp;&nbsp;&nbsp; {curr_time}", ParagraphStyle('dt', fontName='Arial-Bold', fontSize=8, alignment=TA_RIGHT, leading=12))
     ]
 
-    header_table = Table([[img, text_col, dt_col]], colWidths=[3.0*cm, 12.5*cm, 3.5*cm])
+    header_table = Table([[img, text_col, dt_col]], colWidths=[3.0*cm, 20.0*cm, 4.0*cm])
     header_table.setStyle(TableStyle([
         ('VALIGN', (0,0), (-1,-1), 'TOP'),
         ('ALIGN', (0,0), (0,0), 'LEFT'),
@@ -992,7 +1023,7 @@ def _pdf_exam_center_distribution_pattern(session_name, et_name, center_name, se
     if not rows:
         rows = [['', 'No rooms configured.', '', '', '', '', '', '']]
 
-    col_w = [1*cm, 1.8*cm, 4.2*cm, 3.5*cm, 1.5*cm, 2.5*cm, 3.5*cm, 1.5*cm]
+    col_w = [1.4*cm, 2.2*cm, 6.4*cm, 4.6*cm, 2.0*cm, 3.2*cm, 5.0*cm, 2.2*cm]
     t = Table(hdr + rows, colWidths=col_w, repeatRows=1)
     ts = _grid_style()
     ts.add('ALIGN', (0,1), (-1,-1), 'CENTER')
@@ -1004,298 +1035,32 @@ def _pdf_exam_center_distribution_pattern(session_name, et_name, center_name, se
     buf.seek(0)
     resp = make_response(buf.getvalue())
     resp.headers['Content-Type']        = 'application/pdf'
-    resp.headers['Content-Disposition'] = f'inline; filename="Distribution_Pattern_{center_id}.pdf"'
+    fname = safe_download_filename(f"Distribution_Pattern_{center_id or 'all'}.pdf", "Distribution_Pattern.pdf")
+    resp.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
     return resp
 
 def _pdf_exam_center_display_report(session_name, et_name, center_name, session_id=None, et_id=None, center_id=None, et_date_str='N/A'):
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4,
-                            leftMargin=1*inch, rightMargin=1*inch,
-                            topMargin=0.8*inch, bottomMargin=0.8*inch)
-    st = _styles()
-    els = []
-
-    logo_path = os.path.join(os.path.dirname(__file__), '..', 'static', 'img', 'logo.png')
-    hindi_img_path = os.path.join(os.path.dirname(__file__), '..', 'static', 'img', 'hindi_name.png')
-
-    if os.path.exists(hindi_img_path):
-        hindi_el = Image(hindi_img_path, width=10.5*cm, height=0.7*cm)
-    else:
-        hindi_el = Paragraph(UNIV_HINDI, st['hindi'])
-
-    img = ''
-    if os.path.exists(logo_path):
-        img = Image(logo_path, width=2.5*cm, height=2.5*cm)
-
-    text_col = [
-        Paragraph(UNIV_ENG, ParagraphStyle('ue', fontName='Arial-Bold', fontSize=15, alignment=TA_CENTER, leading=18)),
-        Spacer(1, 6),
-        Paragraph(f"<u><b>{et_name} : {et_date_str}</b></u>", ParagraphStyle('et2', fontName='Arial-Bold', fontSize=14, alignment=TA_CENTER, leading=16)),
-    ]
-
-    header_table = Table([[img, text_col]], colWidths=[3.5*cm, 12.5*cm])
-    header_table.setStyle(TableStyle([
-        ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-        ('ALIGN', (0,0), (0,0), 'LEFT'),
-        ('ALIGN', (1,0), (1,0), 'CENTER'),
-    ]))
-    els.append(header_table)
-    els.append(Spacer(1, 15))
-    
-    els.append(Paragraph(f"<b>Exam Center : {center_name.upper()}</b>", ParagraphStyle('ecn', fontName='Arial-Bold', fontSize=12, alignment=TA_LEFT)))
-    els.append(Spacer(1, 15))
-
-    rooms_data = []
-    if center_id:
-        rooms = (PA_Exam_Center_Trn.query
-                 .filter_by(fk_exam_center_id=center_id)
-                 .order_by(PA_Exam_Center_Trn.order_by)
-                 .all())
-        try:
-            allotted_rows = db.session.execute(text("""
-                SELECT fk_roomId, MIN(RollNo) as min_roll, MAX(RollNo) as max_roll 
-                FROM PA_SeatAllotment_Details 
-                WHERE fk_examCenterId = :cid AND Fk_ETID = :etid AND fk_sessionid = :sid
-                GROUP BY fk_roomId
-            """), {'cid': center_id, 'etid': et_id, 'sid': session_id}).fetchall()
-            allotted_map = {row[0]: (row[1], row[2]) for row in allotted_rows}
-        except Exception:
-            allotted_map = {}
-
-        for i, r in enumerate(rooms, 1):
-            min_roll, max_roll = allotted_map.get(r.id, ('', ''))
-            roll_str = f"{min_roll} - {max_roll}" if min_roll and max_roll else ""
-            rooms_data.append({
-                "sno": i,
-                "room_no": r.room_no or str(i),
-                "location": r.room_location or '',
-                "roll_no": roll_str
-            })
-
-    hdr = [['S.No', 'Room No.', 'Room Location', 'Roll No.']]
-    rows = []
-    for r in rooms_data:
-        rows.append([str(r['sno']), str(r['room_no']), Paragraph(r['location'], ParagraphStyle('n', fontName='Arial', fontSize=11, leading=14)), str(r['roll_no'])])
-    
-    if not rows:
-        rows = [['', 'No rooms configured.', '', '']]
-
-    col_w = [1.5*cm, 2.5*cm, 8.5*cm, 3.5*cm]
-    t = Table(hdr + rows, colWidths=col_w, repeatRows=1)
-    
-    ts = TableStyle([
-        ('FONTNAME',        (0, 0),        (-1, 0), 'Helvetica-Bold'),
-        ('FONTSIZE',        (0, 0),        (-1, 0), 11),
-        ('BACKGROUND',      (0, 0),        (-1, 0), GRID_HDR_BG),
-        ('TEXTCOLOR',       (0, 0),        (-1, 0), colors.white),
-        ('ALIGN',           (0, 0),        (-1, 0), 'CENTER'),
-        ('VALIGN',          (0, 0),        (-1, -1), 'MIDDLE'),
-        ('FONTNAME',        (0, 1),        (-1, -1), 'Helvetica'),
-        ('FONTSIZE',        (0, 1),        (-1, -1), 11),
-        ('ALIGN',           (0, 1),        (1, -1), 'CENTER'),
-        ('ALIGN',           (2, 1),        (2, -1), 'LEFT'),
-        ('ALIGN',           (3, 1),        (3, -1), 'CENTER'),
-        ('ROWBACKGROUNDS',  (0, 1),        (-1, -1), [colors.white, GRID_ALT_BG]),
-        ('GRID',            (0, 0),        (-1, -1), 0.4, BORDER_CLR),
-        ('TOPPADDING',      (0, 0),        (-1, -1), 6),
-        ('BOTTOMPADDING',   (0, 0),        (-1, -1), 6),
-    ])
-    t.setStyle(ts)
-    els.append(t)
-
-    doc.build(els)
-    buf.seek(0)
-    resp = make_response(buf.getvalue())
-    resp.headers['Content-Type']        = 'application/pdf'
-    resp.headers['Content-Disposition'] = f'inline; filename="Display_Report_{center_id}.pdf"'
+    pdf_bytes = build_exam_center_display_report_pdf(session_name, et_name, center_name, session_id=session_id, et_id=et_id, center_id=center_id, et_date_str=et_date_str)
+    resp = make_response(pdf_bytes)
+    resp.headers['Content-Type'] = 'application/pdf'
+    fname = safe_download_filename(f"Display_Report_{center_id or 'all'}.pdf", "Display_Report.pdf")
+    resp.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
     return resp
 
 def _pdf_exam_center_door_placards(session_name, et_name, center_name, session_id=None, et_id=None, center_id=None, et_date_str='N/A'):
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4,
-                            leftMargin=1*inch, rightMargin=1*inch,
-                            topMargin=1.5*inch, bottomMargin=1*inch)
-    st = _styles()
-    els = []
-    
-    rooms_data = []
-    if center_id:
-        rooms = (PA_Exam_Center_Trn.query
-                 .filter_by(fk_exam_center_id=center_id)
-                 .order_by(PA_Exam_Center_Trn.order_by)
-                 .all())
-        try:
-            allotted_rows = db.session.execute(text("""
-                SELECT fk_roomId, MIN(RollNo) as min_roll, MAX(RollNo) as max_roll 
-                FROM PA_SeatAllotment_Details 
-                WHERE fk_examCenterId = :cid AND Fk_ETID = :etid AND fk_sessionid = :sid
-                GROUP BY fk_roomId
-            """), {'cid': center_id, 'etid': et_id, 'sid': session_id}).fetchall()
-            allotted_map = {row[0]: (row[1], row[2]) for row in allotted_rows}
-        except Exception:
-            allotted_map = {}
-
-        for r in rooms:
-            min_roll, max_roll = allotted_map.get(r.id, ('', ''))
-            if min_roll and max_roll:
-                rooms_data.append({
-                    "room_no": r.room_no or '',
-                    "start": min_roll,
-                    "end": max_roll
-                })
-
-    if not rooms_data:
-        els.append(Paragraph("No rooms allotted for this exam center.", st['title']))
-        doc.build(els)
-        buf.seek(0)
-        resp = make_response(buf.getvalue())
-        resp.headers['Content-Type']        = 'application/pdf'
-        resp.headers['Content-Disposition'] = f'inline; filename="Room_Wise_Placards_{center_id}.pdf"'
-        return resp
-
-    for idx, r in enumerate(rooms_data):
-        els.append(Paragraph("<b>CCS Haryana Agricultural University</b>", ParagraphStyle('c1', fontName='Arial-Bold', fontSize=22, alignment=TA_CENTER, leading=26)))
-        els.append(Spacer(1, 20))
-        els.append(Paragraph(f"<b>{et_name} : {et_date_str}</b>", ParagraphStyle('c2', fontName='Arial-Bold', fontSize=18, alignment=TA_CENTER, leading=22)))
-        els.append(Spacer(1, 30))
-        els.append(Paragraph(f"<b>Exam Center : {center_name}</b>", ParagraphStyle('c3', fontName='Arial-Bold', fontSize=18, alignment=TA_CENTER, leading=22)))
-        els.append(Spacer(1, 40))
-        
-        rt = Table([[Paragraph(f"<b>Room No. {r['room_no']}</b>", ParagraphStyle('c4', fontName='Arial-Bold', fontSize=28, alignment=TA_CENTER, leading=34))]], colWidths=[12*cm], rowHeights=[3*cm])
-        rt.setStyle(TableStyle([
-            ('GRID', (0,0), (-1,-1), 2, colors.black),
-            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-            ('ALIGN', (0,0), (-1,-1), 'CENTER'),
-        ]))
-        
-        container1 = Table([[rt]], colWidths=[16*cm])
-        container1.setStyle(TableStyle([('ALIGN', (0,0), (-1,-1), 'CENTER')]))
-        els.append(container1)
-        els.append(Spacer(1, 40))
-        
-        els.append(Paragraph("<b>Roll Nos.</b>", ParagraphStyle('c5', fontName='Arial-Bold', fontSize=22, alignment=TA_CENTER, leading=26)))
-        els.append(Spacer(1, 20))
-        
-        rt2 = Table([[Paragraph(f"<b>{r['start']} - {r['end']}</b>", ParagraphStyle('c6', fontName='Arial-Bold', fontSize=34, alignment=TA_CENTER, leading=40))]], colWidths=[14*cm], rowHeights=[3.5*cm])
-        rt2.setStyle(TableStyle([
-            ('GRID', (0,0), (-1,-1), 2, colors.black),
-            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-            ('ALIGN', (0,0), (-1,-1), 'CENTER'),
-        ]))
-        
-        container2 = Table([[rt2]], colWidths=[16*cm])
-        container2.setStyle(TableStyle([('ALIGN', (0,0), (-1,-1), 'CENTER')]))
-        els.append(container2)
-        
-        if idx < len(rooms_data) - 1:
-            els.append(PageBreak())
-
-    doc.build(els)
-    buf.seek(0)
-    resp = make_response(buf.getvalue())
-    resp.headers['Content-Type']        = 'application/pdf'
-    resp.headers['Content-Disposition'] = f'inline; filename="Room_Wise_Placards_{center_id}.pdf"'
+    pdf_bytes = build_exam_center_door_placards_pdf(session_name, et_name, center_name, session_id=session_id, et_id=et_id, center_id=center_id, et_date_str=et_date_str)
+    resp = make_response(pdf_bytes)
+    resp.headers['Content-Type'] = 'application/pdf'
+    fname = safe_download_filename(f"Room_Wise_Placards_{center_id or 'all'}.pdf", "Room_Wise_Placards.pdf")
+    resp.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
     return resp
 
 def _pdf_exam_center_detail_report(session_name, et_name, center_name, session_id=None, et_id=None, center_id=None, et_date_str='N/A'):
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4,
-                            leftMargin=0.5*inch, rightMargin=0.5*inch,
-                            topMargin=0.5*inch, bottomMargin=0.5*inch)
-    st = _styles()
-    els = []
-
-    now = datetime.now()
-    curr_date = now.strftime("%m/%d/%Y")
-    curr_time = now.strftime("%I:%M:%S %p").lower()
-
-    logo_path = os.path.join(os.path.dirname(__file__), '..', 'static', 'img', 'logo.png')
-    hindi_img_path = os.path.join(os.path.dirname(__file__), '..', 'static', 'img', 'hindi_name.png')
-
-    if os.path.exists(hindi_img_path):
-        hindi_el = Image(hindi_img_path, width=9.5*cm, height=0.6*cm)
-    else:
-        hindi_el = Paragraph(UNIV_HINDI, st['hindi'])
-
-    img = ''
-    if os.path.exists(logo_path):
-        img = Image(logo_path, width=2.2*cm, height=2.2*cm)
-
-    text_col = [
-        Paragraph(UNIV_ENG, ParagraphStyle('ue', fontName='Arial-Bold', fontSize=14, alignment=TA_CENTER, leading=16)),
-        Spacer(1, 4),
-        Paragraph("<u><b>Exam Center Wise Detail Report</b></u>", ParagraphStyle('et1', fontName='Arial-Bold', fontSize=12, alignment=TA_CENTER, leading=14)),
-        Spacer(1, 4),
-        Paragraph(f"<u><b>{et_name} : {et_date_str}</b></u>", ParagraphStyle('et2', fontName='Arial-Bold', fontSize=12, alignment=TA_CENTER, leading=14)),
-    ]
-
-    dt_col = [
-        Paragraph(f"<b>Date :</b> &nbsp;&nbsp;&nbsp; {curr_date}", ParagraphStyle('dt', fontName='Arial-Bold', fontSize=8, alignment=TA_RIGHT, leading=12)),
-        Paragraph(f"<b>Time :</b> &nbsp;&nbsp;&nbsp; {curr_time}", ParagraphStyle('dt', fontName='Arial-Bold', fontSize=8, alignment=TA_RIGHT, leading=12))
-    ]
-
-    header_table = Table([[img, text_col, dt_col]], colWidths=[3.0*cm, 12.5*cm, 3.5*cm])
-    header_table.setStyle(TableStyle([
-        ('VALIGN', (0,0), (-1,-1), 'TOP'),
-        ('ALIGN', (0,0), (0,0), 'LEFT'),
-        ('ALIGN', (1,0), (1,0), 'CENTER'),
-        ('ALIGN', (2,0), (2,0), 'RIGHT')
-    ]))
-    els.append(header_table)
-
-    els.append(Spacer(1, 15))
-    
-    els.append(Paragraph(f"<b>Exam Center : {center_name.upper()}</b>", ParagraphStyle('ecn', fontName='Arial-Bold', fontSize=10, alignment=TA_LEFT)))
-    els.append(Spacer(1, 10))
-
-    rooms_data = []
-    if center_id:
-        rooms = (PA_Exam_Center_Trn.query
-                 .filter_by(fk_exam_center_id=center_id)
-                 .order_by(PA_Exam_Center_Trn.order_by)
-                 .all())
-        try:
-            allotted_rows = db.session.execute(text("""
-                SELECT fk_roomId, COUNT(*) as allotted_count, MIN(RollNo) as min_roll, MAX(RollNo) as max_roll 
-                FROM PA_SeatAllotment_Details 
-                WHERE fk_examCenterId = :cid AND Fk_ETID = :etid AND fk_sessionid = :sid
-                GROUP BY fk_roomId
-            """), {'cid': center_id, 'etid': et_id, 'sid': session_id}).fetchall()
-            allotted_map = {row[0]: (row[1], row[2], row[3]) for row in allotted_rows}
-        except Exception:
-            allotted_map = {}
-
-        for i, r in enumerate(rooms, 1):
-            allotted, min_roll, max_roll = allotted_map.get(r.id, (0, '', ''))
-            rooms_data.append({
-                "sno": i,
-                "room_no": r.room_no or str(i),
-                "capacity": r.room_capacity,
-                "allotted": allotted,
-                "start_roll": min_roll or '',
-                "end_roll": max_roll or ''
-            })
-
-    hdr = [['S.No', 'Room No.', 'Capacity', 'Allotted', 'Starting Roll No', 'Ending Roll No']]
-    rows = []
-    for r in rooms_data:
-        rows.append([str(r['sno']), str(r['room_no']), str(r['capacity']), str(r['allotted']),
-                     str(r['start_roll']), str(r['end_roll'])])
-    if not rows:
-        rows = [['', 'No rooms configured.', '', '', '', '']]
-
-    col_w = [1.5*cm, 3.5*cm, 3*cm, 3*cm, 4*cm, 4*cm]
-    t = Table(hdr + rows, colWidths=col_w, repeatRows=1)
-    ts = _grid_style()
-    ts.add('ALIGN', (0,1), (-1,-1), 'CENTER')
-    t.setStyle(ts)
-    els.append(t)
-
-    doc.build(els)
-    buf.seek(0)
-    resp = make_response(buf.getvalue())
-    resp.headers['Content-Type']        = 'application/pdf'
-    resp.headers['Content-Disposition'] = f'inline; filename="Exam_Center_Detail_Report_{center_id}.pdf"'
+    pdf_bytes = build_exam_center_detail_report_pdf(session_name, et_name, center_name, session_id=session_id, et_id=et_id, center_id=center_id, et_date_str=et_date_str)
+    resp = make_response(pdf_bytes)
+    resp.headers['Content-Type'] = 'application/pdf'
+    fname = safe_download_filename(f"Exam_Center_Detail_Report_{center_id or 'all'}.pdf", "Exam_Center_Detail_Report.pdf")
+    resp.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
     return resp
 
 def _pdf_seating_arrangement_report(session_name, et_name, center_name, session_id=None, et_id=None, center_id=None, room_filter_id=None, room_no_filter=None):
@@ -1579,7 +1344,8 @@ def _pdf_seating_arrangement_report(session_name, et_name, center_name, session_
     buf.seek(0)
     resp = make_response(buf.getvalue())
     resp.headers['Content-Type']        = 'application/pdf'
-    resp.headers['Content-Disposition'] = 'inline; filename="Seating_Arrangement_Report.pdf"'
+    fname = safe_download_filename(f"Seating_Arrangement_Report_{center_id or 'all'}.pdf", "Seating_Arrangement_Report.pdf")
+    resp.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
     return resp
 
 def _pdf_exam_center_room_wise(session_name, et_name, et_id=None, session_id=None):
@@ -1640,7 +1406,8 @@ def _pdf_exam_center_room_wise(session_name, et_name, et_id=None, session_id=Non
     buf.seek(0)
     resp = make_response(buf.getvalue())
     resp.headers['Content-Type']        = 'application/pdf'
-    resp.headers['Content-Disposition'] = f'inline; filename="Exam_Center_Room_Wise_Report_{et_id}.pdf"'
+    fname = safe_download_filename(f"Exam_Center_Room_Wise_Report_{et_id or 'all'}.pdf", "Exam_Center_Room_Wise_Report.pdf")
+    resp.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
     return resp
 
 def _excel_exam_center_room_wise(session_name, et_name, et_id=None, session_id=None):
@@ -1737,238 +1504,10 @@ def _excel_exam_center_room_wise(session_name, et_name, et_id=None, session_id=N
     return resp
 
 def _pdf_admit_card(reg_nos, session_id):
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4,
-                            leftMargin=1.0*cm, rightMargin=1.0*cm,
-                            topMargin=0.8*cm, bottomMargin=0.8*cm)
-    st = _styles()
-    st['l'] = ParagraphStyle('l', alignment=TA_LEFT, fontSize=8, leading=10)
-    st['c'] = ParagraphStyle('c', alignment=TA_CENTER, fontSize=8, leading=10)
-    st['cb'] = ParagraphStyle('cb', alignment=TA_CENTER, fontSize=8, fontName='Helvetica-Bold', leading=10)
-    st['inst'] = ParagraphStyle('inst', alignment=TA_JUSTIFY, fontSize=7.5, leading=9)
-
-    els = []
-
-    candidates = []
-    if reg_nos:
-        placeholders = ','.join(['?' for _ in reg_nos])
-        try:
-            conn = db.session.connection().connection
-            cursor = conn.cursor()
-            
-            sql_positional = f"""
-                SELECT 
-                    r.regno, 
-                    r.s_name, 
-                    r.f_name,
-                    r.m_name,
-                    r.mobileno,
-                    s.Specialization, 
-                    c.Name AS center_name, 
-                    c.Address AS center_address,
-                    rm.RoomNo, 
-                    d.SeatNo, 
-                    d.RollNo,
-                    deg.description AS degree_desc,
-                    et.Description AS et_desc,
-                    r.c_address,
-                    r.c_district,
-                    r.C_Village,
-                    r.c_pincode,
-                    doc.imgattach_p,
-                    doc.imgattach_s
-                FROM PA_Registration_Mst r
-                LEFT JOIN PA_SeatAllotment_Details d ON d.fk_regid = r.pk_regid AND d.fk_sessionid = ?
-                LEFT JOIN PA_Exam_Center_Mst c ON d.fk_examCenterId = c.pk_examCenterId
-                LEFT JOIN PA_Exam_Center_Trn rm ON d.fk_roomId = rm.pk_id
-                LEFT JOIN PA_ET_Master et ON d.Fk_ETID = et.Pk_ETID
-                LEFT JOIN PA_Specialization_mst s ON r.fk_SId = s.Pk_SID
-                LEFT JOIN ACD_Degree_Mst deg ON r.fk_dtypeid = deg.pk_degreeid
-                LEFT JOIN PA_Registration_Document doc ON r.pk_regid = doc.fk_regid
-                WHERE r.regno IN ({placeholders})
-            """
-            
-            params = (session_id,) + tuple(reg_nos)
-            rows = cursor.execute(sql_positional, params).fetchall()
-
-            for row in rows:
-                photo_img = ''
-                sign_img = ''
-                
-                if row.imgattach_p:
-                    try:
-                        p_stream = io.BytesIO(row.imgattach_p)
-                        from PIL import Image as PILImage
-                        PILImage.open(p_stream).verify()
-                        p_stream.seek(0)
-                        photo_img = Image(p_stream, width=3.5*cm, height=4.5*cm)
-                    except Exception as e:
-                        print(f"Error parsing photo for {row.regno}: {e}")
-                        
-                if row.imgattach_s:
-                    try:
-                        s_stream = io.BytesIO(row.imgattach_s)
-                        from PIL import Image as PILImage
-                        PILImage.open(s_stream).verify()
-                        s_stream.seek(0)
-                        sign_img = Image(s_stream, width=3.5*cm, height=1.2*cm)
-                    except Exception as e:
-                        print(f"Error parsing signature for {row.regno}: {e}")
-                
-                c_name = row.center_name if row.center_name else 'N/A'
-                candidates.append({
-                    "reg_no": row.regno,
-                    "name": row.s_name,
-                    "father_name": row.f_name,
-                    "mother_name": row.m_name,
-                    "subject": row.Specialization or 'N/A',
-                    "center": f"{c_name} (CCS HAU, HISAR)",
-                    "address": f"HouseNo-{row.c_address or ''}, District-{row.c_district or ''}, Village-{row.C_Village or ''}, Pin-{row.c_pincode or ''}",
-                    "degree": row.degree_desc or 'N/A',
-                    "exam_type": row.et_desc or 'N/A',
-                    "roll_no": row.RollNo or 'N/A',
-                    "photo": photo_img,
-                    "sign": sign_img
-                })
-        except Exception as e:
-            print(f"Error fetching real candidates for Admit Card: {e}")
-
-    if not candidates:
-        candidates = [{
-            "reg_no": "116351110", "name": "AARTI", "father_name": "JEET SINGH", "mother_name": "PUSHPA DEVI",
-            "subject": "Math", "center": "COLLEGE OF COMMUNITY SCIENCE (COCS) (CCS HAU, HISAR)",
-            "address": "HouseNo-0,StreetNo-DHANI KHAIRAMPUR ROAD,AddressLandMark-VPO SADALPUR TEHSIL ADAMPUR DISTT HISAR,DistrictName-HISAR,Block/Town-ADAMPUR BL,Ward/Village-Sadelpur",
-            "degree": "M. Sc. College of Basic Sciences & Humanities (2025-2026)", "exam_type": "ET-I (2025-26)", "roll_no": "87001",
-            "photo": "", "sign": ""
-        }]
-
-    affix_text = Paragraph("<b>Self Attested photograph of<br/>the Candidate (Photo to be<br/>same as the one Uploaded<br/>in the Application Form)</b>", st['cb'])
-    
-    logo_path = os.path.join(os.path.dirname(__file__), '..', 'static', 'img', 'logo.png')
-    logo_img = Image(logo_path, width=1.6*cm, height=1.6*cm) if os.path.exists(logo_path) else 'LOGO'
-    
-    asst_reg_path = os.path.join(os.path.dirname(__file__), '..', 'static', 'img', 'asst_reg_sign.png')
-    asst_reg_img = Image(asst_reg_path, width=3.0*cm, height=0.8*cm) if os.path.exists(asst_reg_path) else Spacer(1, 0.8*cm)
-
-    for idx, c in enumerate(candidates):
-        header_text = f"<b>CCS Haryana Agricultural University,Hisar</b><br/>Provisional Admit Card(Subject to eligibility) for Entrance Test for admission to<br/>{c.get('degree','M. Sc. College of Basic Sciences & Humanities (2025-2026)')}<br/><b>Note: Kindly bring the Admit Card for Entrance Test. Mobile Phone not allowed</b>"
-
-        head_t = Table([
-            [logo_img, Paragraph(header_text, st['c']), Paragraph("<b>University's<br/>Copy</b>", st['cb'])]
-        ], colWidths=[2.0*cm, 14.5*cm, 2.5*cm])
-        head_t.setStyle(TableStyle([
-            ('GRID', (0,0), (-1,-1), 0.5, colors.black),
-            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-            ('ALIGN', (0,0), (-1,-1), 'CENTER'),
-            ('BOTTOMPADDING', (0,0), (-1,-1), 1)
-        ]))
-        els.append(head_t)
-        
-        photo_display = c.get('photo') if c.get('photo') else Spacer(1, 4.5*cm)
-        sign_display = c.get('sign') if c.get('sign') else Spacer(1, 1.2*cm)
-        
-        raw_address = str(c.get('address','')).replace(',', ', ')
-        addr_style = ParagraphStyle('addr', alignment=TA_LEFT, fontSize=7.5, leading=9)
-        
-        data = [
-            [Paragraph('<b>Application Id</b>', st['l']), str(c.get('reg_no','')), photo_display, affix_text],
-            [Paragraph('<b>Roll No.</b>', st['l']), Paragraph(f"<b>{c.get('roll_no','')}</b>", st['l']), '', ''],
-            [Paragraph('<b>Date of Exam</b>', st['l']), '28/06/2025(Saturday)', '', ''],
-            [Paragraph('<b>Reporting Time</b>', st['l']), '09:00 AM', '', ''],
-            [Paragraph('<b>Time of Exam</b>', st['l']), '10:00 AM  To  12:30 PM', '', ''],
-            [Paragraph('<b>Applicant\'s Name</b>', st['l']), str(c.get('name','')).upper(), '', ''],      
-            [Paragraph('<b>Father\'s Name</b>', st['l']), str(c.get('father_name','')).upper(), '', ''],  
-            [Paragraph('<b>Mother\'s Name</b>', st['l']), str(c.get('mother_name','')).upper(), '', ''],  
-            [Paragraph('<b>Subject for Entrance Test</b>', st['l']), str(c.get('subject','')), Paragraph("<b>Photo of the Candidate<br/>Generated Online</b>", st['cb']), ''],
-
-            [Paragraph(f"<b>Entrance Exam Centre</b><br/>{c.get('center','')}", addr_style), '', [Spacer(1, 10), sign_display, Spacer(1, 5), Paragraph("<b>Signature of the Candidate<br/>Generated Online</b>", st['cb'])], [Spacer(1, 35), Paragraph("<b>Signature of the Candidate<br/>(to be signed during test)</b>", st['cb'])]],
-            [Paragraph(f"<b>Address of the Candidate</b><br/>{raw_address}", addr_style), '', '', ''],
-
-            [[Paragraph("This is certified that the particulars <br/> given in this admit card i.e. name, photograph, address <br/>  and signature are correct to the best of my knowledge.", st['c']), Spacer(1, 35), Paragraph("<b>Signature of the Candidate</b>", st['cb'])],
-             [Spacer(1, 15), asst_reg_img, Spacer(1, 20), Paragraph("<b>Assistant Registrar<br/>(Academic)</b>", st['cb'])],
-             [Spacer(1, 25), Paragraph("<b>Signature of Invigilator - I</b>", st['cb'])],
-             Paragraph("<b>Thumb Impression of the<br/>Candidate (to be obtained<br/>during test)</b>", st['cb'])], 
-
-            ['', '', [Spacer(1, 25), Paragraph("<b>Signature of Invigilator - II</b>", st['cb'])], '']
-        ]
-
-        t = Table(data, colWidths=[5.2*cm, 5.5*cm, 4.3*cm, 4.0*cm])
-        t.setStyle(TableStyle([
-            ('GRID', (0,0), (-1,-1), 0.5, colors.black),  
-            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-            ('ALIGN', (2,0), (2,-1), 'CENTER'),
-            ('SPAN', (2,0), (2,7)), 
-            ('SPAN', (3,0), (3,8)), 
-            ('SPAN', (0,9), (1,9)), 
-            ('SPAN', (0,10), (1,10)), 
-            ('SPAN', (2,9), (2,10)), 
-            ('SPAN', (3,9), (3,10)), 
-            ('SPAN', (0,11), (0,12)), 
-            ('SPAN', (1,11), (1,12)), 
-            ('SPAN', (3,11), (3,12)), 
-            ('VALIGN', (0,11), (0,12), 'TOP'), 
-            ('VALIGN', (1,11), (1,12), 'BOTTOM'), 
-            ('VALIGN', (2,11), (2,11), 'BOTTOM'), 
-            ('VALIGN', (2,12), (2,12), 'BOTTOM'), 
-            ('VALIGN', (3,11), (3,12), 'BOTTOM'), 
-            ('VALIGN', (2,0), (3,8), 'BOTTOM'),
-            ('VALIGN', (2,9), (3,10), 'BOTTOM'), 
-        ]))
-        els.append(t)
-        els.append(Spacer(1, 15))
-        els.append(Paragraph("<b>------------------------------------------------------- Cut from here -------------------------------------------------------</b>", st['c']))
-        els.append(Spacer(1, 15))
-
-        raw_inst = "1. Please verify the details on Admit card after downloading and intimate discrepancies, if any.<br/>2. Candidate should report at the examination centre 30 minutes before the commencement of the examination to avoid last minute confusion .<b>First 30 minutes will be provided for pre exam formalities.</b><br/>3. No candidate shall be allowed in the centre after the start of exam.<br/>4. The candidate will hand over OMR Sheet, University Admit Card and Question Booklet (for PG exam only) to the Invigilators before leaving the examination hall.<br/>5. Kindly bring your original ID proof (Aadhar card, Voter Id, PAN card, passport, driving license etc.) for entry into the exam centre.<br/>6. Following items are not allowed to carry inside the examination Center/examination room under any circumstances; all ornaments / jewellery etc any metallic item personal belongings like bag etc, wristwatch, camera, calculator, mobile, phone, pager, bluetooth, earphones, purse, logtables, healthband, electronic gadgets with or without built-in-calculators, geometry/plastic pouch, blank or printed papers, written chits etc. <b>Candidates found possessing any of these items will be treated AS AN ACT OF UNFAIR MEANS AND WILL BE DISQUALIFIED FOR HIS/HER RIGHT TO ADMISSION.</b>"
-
-        head_c = Table([
-            [logo_img, Paragraph(header_text, st['c']), Paragraph("<b>Candidate's<br/>Copy</b>", st['cb'])]
-        ], colWidths=[2.0*cm, 14.5*cm, 2.5*cm])
-        
-        head_c.setStyle(TableStyle([
-            ('GRID', (0,0), (-1,-1), 0.5, colors.black),
-            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-            ('ALIGN', (0,0), (-1,-1), 'CENTER'),
-            ('BOTTOMPADDING', (0,0), (-1,-1), 1)
-        ]))
-        els.append(head_c)
-
-        full_address = str(c.get('address','')).replace(',', ', ')
-
-        data_c = [
-            [Paragraph('<b>Application Id</b>', st['l']), str(c.get('reg_no','')), Paragraph('<b>Time of Examination</b>', st['l']), '10:00 AM  To  12:30 PM'],
-            [Paragraph('<b>Roll No.</b>', st['l']), Paragraph(f"<b>{c.get('roll_no','')}</b>", st['l']), Paragraph('<b>Applicant\'s Name</b>', st['l']), str(c.get('name','')).upper()],
-            [Paragraph('<b>Date of Exam</b>', st['l']), '28/06/2025(Saturday)', Paragraph('<b>Father\'s Name</b>', st['l']), str(c.get('father_name','')).upper()],
-            [Paragraph('<b>Reporting Time</b>', st['l']), '09:00 AM', Paragraph('<b>Mother\'s Name</b>', st['l']), str(c.get('mother_name','')).upper()],
-            [Paragraph('<b>Subject for Entrance Test</b>', st['l']), str(c.get('subject','')), '', ''],
-            [Paragraph('<b>Entrance Exam Centre</b>', st['l']), Paragraph(str(c.get('center','')), addr_style), '', ''],
-            [Paragraph('<b>Address of the Candidate</b>', st['l']), Paragraph(full_address, addr_style), '', ''],
-            [Paragraph('<b>Instructions</b>', ParagraphStyle('inst_h', alignment=TA_CENTER, fontSize=9, fontName='Helvetica-Bold', backColor=colors.lightgrey)), '', '', ''],     
-            [Paragraph(raw_inst, st['inst']), '', '', ''] 
-        ]
-
-        tc = Table(data_c, colWidths=[4.2*cm, 5.3*cm, 4*cm, 5.5*cm])
-        tc.setStyle(TableStyle([
-            ('GRID', (0,0), (-1,-1), 0.5, colors.black),  
-            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-            ('SPAN', (1,4), (3,4)), 
-            ('SPAN', (1,5), (3,5)), 
-            ('SPAN', (1,6), (3,6)), 
-            ('SPAN', (0,7), (3,7)), 
-            ('SPAN', (0,8), (3,8)),   
-            ('TOPPADDING', (0,0), (-1,-1), 1),
-            ('BOTTOMPADDING', (0,0), (-1,-1), 1),
-        ]))
-        els.append(tc)
-
-        if idx < len(candidates) - 1:
-            els.append(PageBreak())
-
-    doc.build(els)
-    buf.seek(0)
-    resp = make_response(buf.getvalue())
-    resp.headers['Content-Type']        = 'application/pdf'
-    resp.headers['Content-Disposition'] = 'inline; filename="Admit_Cards.pdf"'
+    pdf_bytes = build_admit_card_pdf(reg_nos, session_id)
+    resp = make_response(pdf_bytes)
+    resp.headers['Content-Type'] = 'application/pdf'
+    resp.headers['Content-Disposition'] = 'attachment; filename="Admit_Cards.pdf"'
     return resp
 
 # ─────────────────────────────────────────────────────────────
@@ -2102,7 +1641,7 @@ def exam_center_detail_report():
                 "end_roll": max_roll or ''
             })
 
-    if request.method == 'POST':
+    if request.method == 'POST' and action != 'view':
         if not session_id or not et_id or not center_id:
             flash("Please select Academic Session, ET Type, and Exam Center.", "error")
         else:

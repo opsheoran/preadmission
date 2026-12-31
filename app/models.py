@@ -459,6 +459,8 @@ class PARegistrationMst(db.Model):
     dob = db.Column(db.DateTime)
     fk_dtypeid = db.Column(db.Integer)
     fk_degreeid = db.Column('fk_examid', db.Integer) # mapping to degree/exam
+    fk_CollegID = db.Column(db.Integer)
+    fk_SId = db.Column(db.Integer)
     f_name = db.Column(db.String(100))
     m_name = db.Column(db.String(100))
     gender = db.Column(db.String(1))
@@ -530,6 +532,36 @@ class MainpageNavigation(db.Model):
     active = db.Column('Active', db.Boolean, default=True)
     order_by = db.Column('Orderby', db.Integer)
     is_new = db.Column('IsNew', db.Boolean, default=False)
+
+class AnswerKeyMst(db.Model):
+    __tablename__ = 'pa_Answerkey_mst'
+    id = db.Column('pk_id', db.Integer, primary_key=True)
+    session_id = db.Column('fk_sessionId', db.Integer)
+    degree_id = db.Column('fk_dtypeID', db.Integer)
+    specialization_id = db.Column('fk_specilazation', db.String(255))
+    from_date = db.Column('fromdate', db.DateTime)
+    to_date = db.Column('todate', db.DateTime)
+    file_path = db.Column('FilePath', db.String(255))
+    is_active = db.Column('IsActive', db.Boolean)
+    file_name = db.Column('FileName', db.String(255))
+    college_id = db.Column('fk_CollegeID', db.Integer)
+    exam_type_id = db.Column('fk_examType', db.String(255))
+
+
+class AppearedKeyDetails(db.Model):
+    __tablename__ = 'PA_Appeared_Key_Details'
+    id = db.Column('Pk_keyid', db.Integer, primary_key=True)
+    reg_id = db.Column('fk_regid', db.BigInteger)
+    roll_no = db.Column('Roll_No', db.String(50))
+    question_book_series = db.Column('Question_Book_Series', db.String(50))
+    question_no = db.Column('Question_No', db.String(50))
+    correct_option_univ = db.Column('Correct_Option_By_Univ', db.String(50))
+    correct_option_candidate = db.Column('Correct_Option_By_Candidate', db.String(50))
+    remarks = db.Column('Remarks', db.String(1000))
+    upload_document = db.Column('Upload_Document', db.String(255))
+    upl_attachment_name = db.Column('Upl_Attachment_name', db.String(255))
+    upl_content_type = db.Column('Upl_Content_Type', db.String(255))
+
 
 class AnswerKeyExamType(db.Model):
     __tablename__ = 'PA_AnswerKeyExamType_mst'

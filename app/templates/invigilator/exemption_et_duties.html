@@ -6,139 +6,227 @@
         <tr>
             <td class="tableheading" colspan="7">Exemption From Entrance Test Duties</td>
         </tr>
-        
-        <form method="POST" action="{{ url_for('invigilator.exemption_et_duties') }}">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
-        <input type="hidden" name="exemp_mst_id" value="{{ edit_exemption.id if edit_exemption else '' }}">
-        
         <tr>
-            <td class="vtext" style="width: 15%; text-align: right; vertical-align: middle;">Select Session</td>
+            <td class="vtext" style="width: 15%; text-align: right; vertical-align: middle;">Session</td>
             <td class="colon" style="width: 2%; vertical-align: middle;">:</td>
             <td class="required" style="width: 30%; vertical-align: middle;">
-                <select name="session_id" id="session_id" class="dropdownlong" required onchange="filterETs()">
+                <select id="session_id" class="dropdownlong" required onchange="filterETs()">
                     <option value="">-- Select Session --</option>
                     {% for session in sessions %}
-                    <option value="{{ session.id }}" {{ 'selected' if edit_exemption and edit_exemption.fk_session_id == session.id else '' }}>{{ session.session_name }}</option>
+                    <option value="{{ session.id }}" {{ 'selected' if selected_session_id == session.id else '' }}>{{ session.session_name }}</option>
                     {% endfor %}
-                </select> *
+                </select> <span class="required-mark">*</span>
             </td>
             <td style="width: 6%;"></td>
-            <td class="vtext" style="width: 15%; text-align: right; vertical-align: middle;">Select ET</td>
+            <td class="vtext" style="width: 15%; text-align: right; vertical-align: middle;">Entrance Test</td>
             <td class="colon" style="width: 2%; vertical-align: middle;">:</td>
             <td class="required" style="vertical-align: middle;">
-                <select name="et_id" id="et_id" class="dropdownlong" required>
+                <select id="et_id" class="dropdownlong" required onchange="syncETSelection()">
                     <option value="">-- Select Entrance Test --</option>
                     {% for et in ets %}
-                    <option value="{{ et.id }}" data-session="{{ et.fk_session_id }}" {{ 'selected' if edit_exemption and edit_exemption.fk_et_id == et.id else '' }}>{{ et.description }}</option>
+                    <option value="{{ et.id }}" data-session="{{ et.fk_session_id }}" {{ 'selected' if selected_et_id == et.id else '' }}>{{ et.description }}</option>
                     {% endfor %}
-                </select> *
+                </select> <span class="required-mark">*</span>
             </td>
         </tr>
-
-        <tr>
-            <td colspan="7">
-                <div class="tablesubheading" style="margin-top: 15px;">Staff Details</div>
-            </td>
-        </tr>
-
-        <tr>
-            <td class="vtext" style="width: 15%; text-align: right; vertical-align: middle;">Staff Name</td>
-            <td class="colon" style="width: 2%; vertical-align: middle;">:</td>
-            <td class="required" style="width: 30%; vertical-align: middle;">
-                <input type="text" name="staff_name" class="textboxlong" maxlength="250" required value="{{ edit_exemption.details[0].staff_name if edit_exemption and edit_exemption.details else '' }}"> *
-            </td>
-            <td style="width: 6%;"></td>
-            <td class="vtext" style="width: 15%; text-align: right; vertical-align: middle;">Emp ID (Optional)</td>
-            <td class="colon" style="width: 2%; vertical-align: middle;">:</td>
-            <td class="required" style="vertical-align: middle;">
-                <input type="text" name="emp_id" class="textboxlong" maxlength="50" value="{{ edit_exemption.details[0].emp_id if edit_exemption and edit_exemption.details else '' }}">
-            </td>
-        </tr>
-
-        <tr>
-            <td class="vtext" style="width: 15%; text-align: right; vertical-align: middle;">Department</td>
-            <td class="colon" style="width: 2%; vertical-align: middle;">:</td>
-            <td class="required" style="width: 30%; vertical-align: middle;">
-                <input type="text" name="department" class="textboxlong" maxlength="250" value="{{ edit_exemption.details[0].department if edit_exemption and edit_exemption.details else '' }}">
-            </td>
-            <td style="width: 6%;"></td>
-            <td class="vtext" style="width: 15%; text-align: right; vertical-align: middle;">Designation</td>
-            <td class="colon" style="width: 2%; vertical-align: middle;">:</td>
-            <td class="required" style="vertical-align: middle;">
-                <input type="text" name="designation" class="textboxlong" maxlength="250" value="{{ edit_exemption.details[0].designation if edit_exemption and edit_exemption.details else '' }}">
-            </td>
-        </tr>
-
-        <tr>
-            <td class="vtext" style="width: 15%; text-align: right; vertical-align: middle;">Contact No</td>
-            <td class="colon" style="width: 2%; vertical-align: middle;">:</td>
-            <td class="required" style="width: 30%; vertical-align: middle;">
-                <input type="text" name="contact_no" class="textboxlong" maxlength="15" value="{{ edit_exemption.details[0].contact_no if edit_exemption and edit_exemption.details else '' }}">
-            </td>
-            <td colspan="4"></td>
-        </tr>
-
-        <tr>
-            <td colspan="2"></td>
-            <td colspan="4" style="padding-top: 15px; white-space: nowrap;">
-                <table border="0" cellpadding="0" cellspacing="0">
-                    <tr>
-                        <td>
-                            <button type="submit" class="btn btn-save">{{ 'UPDATE' if edit_exemption else 'SAVE EXEMPTION' }}</button>
-                        </td>
-                        <td style="width: 10px;"></td>
-                        <td>
-                            <button type="button" class="btn btn-reset" onclick="window.location.href='{{ url_for('invigilator.exemption_et_duties') }}'">RESET</button>
-                        </td>
-                    </tr>
-                </table>
-
-                {% with messages = get_flashed_messages(with_categories=true) %}
-                  {% if messages %}
-                    {% for category, message in messages %}
-                      <span class="flash-inline flash-{{ category }}-inline">{{ message }}</span>
-                    {% endfor %}
-                  {% endif %}
-                {% endwith %}
-            </td>
-        </tr>
-        </form>
     </tbody>
 </table>
 
-<div id="list-grid" class="tablesubheading">List of Exempted Staff</div>
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% if messages %}
+    <div style="margin: 8px 0;">
+    {% for category, message in messages %}
+      <span class="flash-inline flash-{{ category }}-inline">{{ message }}</span>
+    {% endfor %}
+    </div>
+  {% endif %}
+{% endwith %}
 
+<!-- Live HAU ERP Employee Search (Matches Live Exemption From Entrance Test Duties.html) -->
+<div class="tablesubheading" style="margin-top: 12px;">Employee Search (Live from HAU ERP)</div>
+<table class="table-form">
+    <tbody>
+        <tr>
+            <td class="vtext" style="width: 14%; text-align: right;">Employee Code</td>
+            <td class="colon" style="width: 2%;">:</td>
+            <td style="width: 17%;"><input type="text" id="ex_emp_code" class="textboxmedium" placeholder="e.g. HAU00212"></td>
+            <td class="vtext" style="width: 14%; text-align: right;">Location</td>
+            <td class="colon" style="width: 2%;">:</td>
+            <td style="width: 17%;">
+                <select id="ex_loc_id" class="dropdownlong">
+                    <option value="">-- Select Location --</option>
+                    {% for item in erp_masters.locations %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+                </select>
+            </td>
+            <td class="vtext" style="width: 14%; text-align: right;">Nature Type</td>
+            <td class="colon" style="width: 2%;">:</td>
+            <td>
+                <select id="ex_nature_id" class="dropdownlong">
+                    <option value="">-- Select Nature --</option>
+                    {% for item in erp_masters.natures %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+                </select>
+            </td>
+        </tr>
+        <tr>
+            <td class="vtext" style="text-align: right;">Employee Name</td>
+            <td class="colon">:</td>
+            <td><input type="text" id="ex_emp_name" class="textboxmedium" placeholder="Name..."></td>
+            <td class="vtext" style="text-align: right;">Department</td>
+            <td class="colon">:</td>
+            <td>
+                <select id="ex_dept_id" class="dropdownlong">
+                    <option value="">-- Select Department --</option>
+                    {% for item in erp_masters.departments %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+                </select>
+            </td>
+            <td class="vtext" style="text-align: right;">Designation</td>
+            <td class="colon">:</td>
+            <td>
+                <select id="ex_desig_id" class="dropdownlong">
+                    <option value="">-- Select Designation --</option>
+                    {% for item in erp_masters.designations %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+                </select>
+            </td>
+        </tr>
+        <tr>
+            <td class="vtext" style="text-align: right;">Controlling Officer</td>
+            <td class="colon">:</td>
+            <td>
+                <select id="ex_controlling_id" class="dropdownlong">
+                    <option value="">-- Select Controlling --</option>
+                    {% for item in erp_masters.controlling %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+                </select>
+            </td>
+            <td class="vtext" style="text-align: right;">Posting City</td>
+            <td class="colon">:</td>
+            <td>
+                <select id="ex_city_id" class="dropdownlong">
+                    <option value="">-- Select City --</option>
+                    {% for item in erp_masters.cities %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+                </select>
+            </td>
+            <td class="vtext" style="text-align: right;">Gender</td>
+            <td class="colon">:</td>
+            <td>
+                <select id="ex_gender" class="dropdownlong">
+                    <option value="">-- All --</option>
+                    <option value="M">Male</option>
+                    <option value="F">Female</option>
+                </select>
+            </td>
+        </tr>
+        <tr>
+            <td colspan="9" style="text-align: center; padding-top: 10px;">
+                <button type="button" class="btn btn-save" onclick="searchErpForExemption()">SEARCH</button>
+                <button type="button" class="btn btn-reset" onclick="resetExSearch()" style="margin-left: 8px;">RESET</button>
+                <span id="exSearchStatus" style="margin-left: 12px; font-weight: bold; color: #0d47a1;"></span>
+            </td>
+        </tr>
+    </tbody>
+</table>
+
+<form method="POST" action="{{ url_for('invigilator.exemption_et_duties') }}" id="bulkExemptForm" onsubmit="return prepareBulkExempt()">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+    <input type="hidden" name="action" value="bulk_exempt">
+    <input type="hidden" name="session_id" id="bulk_session_id" value="{{ selected_session_id or '' }}">
+    <input type="hidden" name="et_id" id="bulk_et_id" value="{{ selected_et_id or '' }}">
+
+    <div id="exEmpWrap" style="display: none; margin-top: 10px;">
+        <div class="tablesubheading">List of Employee Detail (Select Staff to Exempt)</div>
+        <div style="max-height: 260px; overflow-y: auto; border: 1px solid #B0B0B0;">
+            <table class="grid-table" style="margin: 0; width: 100%;">
+                <thead>
+                    <tr>
+                        <th style="width: 4%; text-align: center;"><input type="checkbox" id="chkAllEx" onclick="toggleAllEx(this)"></th>
+                        <th>Emp Code</th>
+                        <th>Employee Name</th>
+                        <th>Department</th>
+                        <th>Designation</th>
+                        <th>Location</th>
+                        <th>Contact No.</th>
+                        <th style="text-align: center;">Status</th>
+                    </tr>
+                </thead>
+                <tbody id="exEmpBody"></tbody>
+            </table>
+        </div>
+        <div style="text-align: center; margin-top: 10px;">
+            <button type="submit" class="btn btn-save">EXEMPT &amp; SAVE SELECTED</button>
+        </div>
+    </div>
+</form>
+
+<!-- Manual Fallback Entry (Collapsed by default unless editing) -->
+<details style="margin-top: 14px;" {{ 'open' if edit_exemption else '' }}>
+    <summary style="cursor: pointer; font-weight: bold; color: #0d47a1; padding: 6px 0;">Manual / Edit Exemption Entry</summary>
+    <form method="POST" action="{{ url_for('invigilator.exemption_et_duties') }}" onsubmit="return syncManualHidden()">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+        <input type="hidden" name="action" value="manual">
+        <input type="hidden" name="exemp_mst_id" value="{{ edit_exemption.id if edit_exemption else '' }}">
+        <input type="hidden" name="session_id" id="manual_session_id" value="{{ selected_session_id or '' }}">
+        <input type="hidden" name="et_id" id="manual_et_id" value="{{ selected_et_id or '' }}">
+        <table class="table-form">
+            <tr>
+                <td class="vtext" style="width: 15%; text-align: right;">Staff Name</td>
+                <td class="colon" style="width: 2%;">:</td>
+                <td class="required" style="width: 30%;"><input type="text" name="staff_name" class="textboxlong" maxlength="250" required value="{{ edit_exemption.details[0].staff_name if edit_exemption and edit_exemption.details else '' }}"> <span class="required-mark">*</span></td>
+                <td style="width: 6%;"></td>
+                <td class="vtext" style="width: 15%; text-align: right;">Emp ID</td>
+                <td class="colon" style="width: 2%;">:</td>
+                <td><input type="text" name="emp_id" class="textboxlong" maxlength="50" value="{{ edit_exemption.details[0].emp_id if edit_exemption and edit_exemption.details else '' }}"></td>
+            </tr>
+            <tr>
+                <td class="vtext" style="text-align: right;">Department</td>
+                <td class="colon">:</td>
+                <td><input type="text" name="department" class="textboxlong" maxlength="250" value="{{ edit_exemption.details[0].department if edit_exemption and edit_exemption.details else '' }}"></td>
+                <td></td>
+                <td class="vtext" style="text-align: right;">Designation</td>
+                <td class="colon">:</td>
+                <td><input type="text" name="designation" class="textboxlong" maxlength="250" value="{{ edit_exemption.details[0].designation if edit_exemption and edit_exemption.details else '' }}"></td>
+            </tr>
+            <tr>
+                <td class="vtext" style="text-align: right;">Contact No</td>
+                <td class="colon">:</td>
+                <td><input type="text" name="contact_no" class="textboxlong" maxlength="15" value="{{ edit_exemption.details[0].contact_no if edit_exemption and edit_exemption.details else '' }}"></td>
+                <td colspan="4" style="padding-left: 15px;">
+                    <button type="submit" class="btn btn-save">{{ 'UPDATE' if edit_exemption else 'SAVE' }}</button>
+                    <button type="button" class="btn btn-reset" onclick="window.location.href='{{ url_for('invigilator.exemption_et_duties') }}'" style="margin-left: 8px;">RESET</button>
+                </td>
+            </tr>
+        </table>
+    </form>
+</details>
+
+<div id="list-grid" class="tablesubheading" style="margin-top: 16px;">List of Exempted Staff</div>
 <table class="grid-table">
     <thead>
         <tr style="position: sticky; top: 0; z-index: 1;">
             <th style="width:5%">S. No.</th>
             <th>ET Name</th>
+            <th>Emp ID</th>
             <th>Staff Name</th>
             <th>Department</th>
             <th>Designation</th>
-            <th style="width:8%">EDIT</th>
-            <th style="width:8%">DELETE</th>
+            <th>Contact No.</th>
+            <th style="width:7%">DELETE</th>
         </tr>
     </thead>
     <tbody>
-        {% for ex in exemptions %}
+        {% for d in exemption_details %}
         <tr style="background-color: {{ '#F8F8F8' if loop.index is divisibleby 2 else 'White' }};">
             <td style="text-align: center;">{{ loop.index + (pagination.page - 1) * pagination.per_page }}</td>
-            <td>{{ ex.et_master.description if ex.et_master else '' }}</td>
-            <td>{{ ex.details[0].staff_name if ex.details else '' }}</td>
-            <td>{{ ex.details[0].department if ex.details else '' }}</td>
-            <td>{{ ex.details[0].designation if ex.details else '' }}</td>
+            <td>{{ d.exemption.et_master.description if d.exemption and d.exemption.et_master else d.fk_et_id }}</td>
+            <td>{{ d.emp_id or '' }}</td>
+            <td>{{ d.staff_name }}</td>
+            <td>{{ d.department }}</td>
+            <td>{{ d.designation }}</td>
+            <td>{{ d.contact_no }}</td>
             <td style="text-align: center;">
-                <a href="{{ url_for('invigilator.exemption_et_duties', edit_id=ex.id) }}" class="action-icon icon-edit" title="Edit"></a>
-            </td>
-            <td style="text-align: center;">
-                <a href="{{ url_for('invigilator.delete_exemption', id=ex.id) }}" class="action-icon icon-delete" title="Delete" onclick="return confirm('Are you sure you want to delete this Exemption?');"></a>
+                <a href="{{ url_for('invigilator.delete_exemption', id=d.id) }}" class="action-icon icon-delete" title="Remove Exemption" onclick="return confirm('Remove exemption for {{ d.staff_name }}?');"></a>
             </td>
         </tr>
         {% else %}
-        <tr>
-            <td colspan="7" style="text-align: center;">No Exemptions found.</td>
-        </tr>
+        <tr><td colspan="8" style="text-align: center; padding: 12px;">No Exempted Staff found.</td></tr>
         {% endfor %}
     </tbody>
 </table>
@@ -147,31 +235,130 @@
 {% include 'includes/pagination.html' %}
 
 <script>
-    function filterETs() {
-        const sessionId = document.getElementById('session_id').value;
-        const etDropdown = document.getElementById('et_id');
-        etDropdown.value = '';
-        const options = etDropdown.options;
-        for (let i = 1; i < options.length; i++) {
-            if (options[i].getAttribute('data-session') == sessionId || sessionId == "") {
-                options[i].style.display = '';
-            } else {
-                options[i].style.display = 'none';
+function _esc(v) {
+    return String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function filterETs() {
+    var sessionId = document.getElementById('session_id').value;
+    var etDropdown = document.getElementById('et_id');
+    etDropdown.value = '';
+    for (var i = 1; i < etDropdown.options.length; i++) {
+        var opt = etDropdown.options[i];
+        opt.style.display = (!sessionId || opt.getAttribute('data-session') == sessionId) ? '' : 'none';
+    }
+    syncETSelection();
+}
+
+function syncETSelection() {
+    var sid = document.getElementById('session_id').value;
+    var eid = document.getElementById('et_id').value;
+    document.getElementById('bulk_session_id').value = sid;
+    document.getElementById('bulk_et_id').value = eid;
+    document.getElementById('manual_session_id').value = sid;
+    document.getElementById('manual_et_id').value = eid;
+}
+
+function syncManualHidden() {
+    syncETSelection();
+    if (!document.getElementById('session_id').value || !document.getElementById('et_id').value) {
+        alert('Please select Session and Entrance Test first.');
+        return false;
+    }
+    return true;
+}
+
+function prepareBulkExempt() {
+    syncETSelection();
+    if (!document.getElementById('session_id').value || !document.getElementById('et_id').value) {
+        alert('Please select Session and Entrance Test first.');
+        return false;
+    }
+    if (!document.querySelectorAll('.chk-ex-emp:checked').length) {
+        alert('Please select at least one employee to exempt.');
+        return false;
+    }
+    return true;
+}
+
+function toggleAllEx(master) {
+    document.querySelectorAll('.chk-ex-emp').forEach(function(cb) { cb.checked = master.checked; });
+}
+
+function searchErpForExemption() {
+    var params = new URLSearchParams();
+    var fields = {
+        emp_code: 'ex_emp_code', emp_name: 'ex_emp_name', loc_id: 'ex_loc_id',
+        dept_id: 'ex_dept_id', desig_id: 'ex_desig_id', nature_id: 'ex_nature_id',
+        controlling_id: 'ex_controlling_id', city_id: 'ex_city_id', gender: 'ex_gender'
+    };
+    Object.keys(fields).forEach(function(k) {
+        var el = document.getElementById(fields[k]);
+        if (el && el.value.trim()) params.set(k, el.value.trim());
+    });
+    var etId = document.getElementById('et_id').value;
+    if (etId) params.set('et_id', etId);
+
+    var statusEl = document.getElementById('exSearchStatus');
+    var wrap = document.getElementById('exEmpWrap');
+    var tbody = document.getElementById('exEmpBody');
+    statusEl.textContent = 'Searching HAU ERP employees...';
+    wrap.style.display = 'block';
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:10px;">Loading...</td></tr>';
+
+    fetch('/invigilator/api/erp-employees?' + params.toString())
+        .then(function(r) { return r.json(); })
+        .then(function(res) {
+            var list = (res && res.employees) ? res.employees : [];
+            statusEl.textContent = list.length + ' employee(s) found in HAU ERP';
+            if (!list.length) {
+                tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:10px;color:#666;">No matching employees found.</td></tr>';
+                return;
             }
+            tbody.innerHTML = list.map(function(emp, idx) {
+                var bg = (idx % 2 === 1) ? '#F8F8F8' : 'White';
+                var payload = JSON.stringify({
+                    emp_id: emp.emp_id, emp_code: emp.emp_code, staff_name: emp.staff_name,
+                    department: emp.department, designation: emp.designation, contact_no: emp.contact_no
+                });
+                var chk = emp.is_exempted
+                    ? '<span style="color:#c62828;font-weight:bold;font-size:10px;">Exempted</span>'
+                    : '<input type="checkbox" class="chk-ex-emp" name="erp_emp_payload" value="' + _esc(payload) + '">';
+                var st = emp.is_exempted
+                    ? '<span style="background:#fdecea;color:#b71c1c;padding:2px 6px;border-radius:3px;font-size:10px;font-weight:bold;">Already Exempted</span>'
+                    : '<span style="background:#e8f5e9;color:#1b5e20;padding:2px 6px;border-radius:3px;font-size:10px;">Active</span>';
+                return '<tr style="background-color:' + bg + ';">' +
+                    '<td style="text-align:center;">' + chk + '</td>' +
+                    '<td>' + _esc(emp.emp_code) + '</td>' +
+                    '<td>' + _esc(emp.staff_name) + '</td>' +
+                    '<td>' + _esc(emp.department) + '</td>' +
+                    '<td>' + _esc(emp.designation) + '</td>' +
+                    '<td>' + _esc(emp.location) + '</td>' +
+                    '<td>' + _esc(emp.contact_no) + '</td>' +
+                    '<td style="text-align:center;">' + st + '</td>' +
+                '</tr>';
+            }).join('');
+        });
+}
+
+function resetExSearch() {
+    ['ex_emp_code','ex_emp_name','ex_loc_id','ex_dept_id','ex_desig_id','ex_nature_id','ex_controlling_id','ex_city_id','ex_gender'].forEach(function(id) {
+        var el = document.getElementById(id);
+        if (el) el.value = '';
+    });
+    document.getElementById('exSearchStatus').textContent = '';
+    document.getElementById('exEmpWrap').style.display = 'none';
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+    if (document.getElementById('session_id').value) {
+        var savedEt = "{{ selected_et_id or '' }}";
+        filterETs();
+        if (savedEt) {
+            document.getElementById('et_id').value = savedEt;
+            syncETSelection();
         }
     }
-
-    // Initial filter if session is pre-selected (e.g. during edit)
-    window.onload = function() {
-        if (document.getElementById('session_id').value) {
-            filterETs();
-            // Ensure the selected ET stays selected after filtering
-            const selectedEtId = "{{ edit_exemption.fk_et_id if edit_exemption else '' }}";
-            if (selectedEtId) {
-                document.getElementById('et_id').value = selectedEtId;
-            }
-        }
-    };
+});
 </script>
-
 {% endblock %}

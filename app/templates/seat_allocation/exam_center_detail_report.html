@@ -72,7 +72,9 @@
     </tr>
     <tr>
       <td colspan="6" class="btn-row" style="padding-top: 25px;">
-        <button type="submit" name="action" value="generate" class="btn-action btn-pdf" style="background:#2e7d32; border-color:#1b5e20; padding: 10px 30px; font-size: 14px;">VIEW / GENERATE REPORT</button>
+        <button type="submit" name="action" value="view" class="btn-action btn-view" style="padding: 10px 24px; font-size: 14px;">VIEW</button>
+        <button type="submit" name="action" value="generate" class="btn-action btn-pdf" style="background:#1565c0; border-color:#0d47a1; padding: 10px 28px; font-size: 14px;">GENERATE REPORT</button>
+        <button type="button" class="btn-action" style="background:#6c757d;" onclick="window.location.href='{{ url_for('seat_allocation.exam_center_detail_report') }}'">RESET</button>
       </td>
     </tr>
   </table>

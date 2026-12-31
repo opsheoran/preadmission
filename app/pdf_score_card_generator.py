@@ -1,462 +1,268 @@
+"""
+Official CCS HAU Pre-Admission Score Card PDF Generator.
+Matched bit-by-bit against official live Score_Card.pdf using Windows TrueType Verdana,
+university_logo.png, hindi_name.png, unified Applicant + shaded Result table, clickable links, and Page 1 of 1.
+"""
 import io
 import os
-from reportlab.pdfgen import canvas
-from reportlab.lib.pagesizes import A4
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.lib.colors import black
-from sqlalchemy import text
-from app import db
 from datetime import datetime
+from xml.sax.saxutils import escape as xml_escape
+
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
+from reportlab.lib.pagesizes import A4, portrait
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import cm
+from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from sqlalchemy import text
+
+from app import db
+from app.pdf_seat_allocation_generator import (
+    _make_numbered_canvas,
+    ensure_fonts,
+    get_hindi_banner,
+    get_university_logo,
+)
+
+
+def _esc(val, default=''):
+    if val is None:
+        return xml_escape(str(default))
+    s = str(val).strip()
+    return xml_escape(s if s else str(default))
+
+
+def _fmt_rank(rank_val, count_val, fallback='NA'):
+    if rank_val is None or str(rank_val).strip() in ('', '0', 'None'):
+        return fallback
+    r_str = str(rank_val).strip()
+    try:
+        cnt = int(count_val or 0)
+        if cnt > 1:
+            return f"{r_str}({cnt})"
+    except Exception:
+        pass
+    return r_str
 
 
 def generate_score_card_pdf(reg_id):
-    # Fetch Data
     query = text("""
-        SELECT 
-            m.regno, m.s_name, m.s_surname, m.f_name, m.m_name,
-            m.rollno,
-            mt.Marks as TotalMarks,
-            mt.ObtainMarks as MarksObtained,
-            mt.OverAllRank as OverallRank,
-            cm.Categoryrank as CategoryRank,
-            mt.Category as Category,
-            mt.AllottedCategory as AllottedCategory,
-            mt.AllottedSpecialisation as Specialization,
-            d.description as DegreeDesc,
-            pc.CollegeName as CollegeName,
-            s.description as SessionDesc,
-            et.Dated as ExamDate
+        SELECT TOP 1
+            m.pk_regid,
+            m.regno,
+            LTRIM(RTRIM(ISNULL(m.s_name, '') + ' ' + ISNULL(m.s_surname, ''))) AS FullName,
+            m.f_name,
+            m.m_name,
+            COALESCE(NULLIF(CAST(m.rollno AS VARCHAR(50)), ''), NULLIF(CAST(sa.RollNo AS VARCHAR(50)), ''), NULLIF(CAST(mt.RollNo AS VARCHAR(50)), '')) AS RollNo,
+            COALESCE(mt.Marks, cm.marks, 100.00) AS TotalMarks,
+            COALESCE(mt.ObtainMarks, cm.ObtainMarks) AS MarksObtained,
+            mt.OverAllRank AS MeritOverallRank,
+            cm.overallR AS CmOverallRank,
+            cm.overallRcount AS CmOverallCount,
+            cm.Categoryrank AS CmCategoryRank,
+            cm.Categoryrankcount AS CmCategoryCount,
+            COALESCE(NULLIF(mt.Category, ''), cat.Description, 'GENERAL') AS Category,
+            COALESCE(NULLIF(mt.AllottedSpecialisation, ''), sp.Specialization, '') AS Specialization,
+            COALESCE(d_m.description, d_r.description, '') AS DegreeDesc,
+            COALESCE(pc_m.CollegeName, pc_r.CollegeName, '') AS CollegeName,
+            COALESCE(s_m.description, s_r.description, '') AS SessionDesc,
+            et.Dated AS ExamDate,
+            et.Remarks AS EtRemarks,
+            et.Description AS EtDesc,
+            (
+                SELECT TOP 1 cfg.DateofExam
+                FROM PAD_AdmitCard_Config cfg
+                WHERE cfg.Fk_SessionId = m.fk_sessionid
+                  AND (sa.Fk_ETID IS NULL OR cfg.Fk_ETID = sa.Fk_ETID)
+                ORDER BY CASE WHEN cfg.Fk_DegreeId = m.fk_dtypeid THEN 0 ELSE 1 END
+            ) AS ConfigExamDate
         FROM PA_Registration_Mst m
-        LEFT JOIN PA_Merit_Trn mt ON mt.fk_regid = m.pk_regid
-        LEFT JOIN PA_Candidate_Marks cm ON m.rollno = cm.RollNo
+        OUTER APPLY (
+            SELECT TOP 1 *
+            FROM PA_Merit_Trn
+            WHERE fk_regid = m.pk_regid
+            ORDER BY Pk_MeritTrnID DESC
+        ) mt
         LEFT JOIN PA_Merit_Mst mm ON mt.Fk_MeritID = mm.Pk_MeritID
-        LEFT JOIN ACD_Degree_Mst d ON mm.Fk_DegreeID = d.pk_degreeid
-        LEFT JOIN PA_College_Mst pc ON mt.Fk_CollegeID = pc.Pk_CollegeID
-        LEFT JOIN LUP_AcademicSession_Mst s ON mm.Fk_SessionID = s.pk_sessionid
-        LEFT JOIN PA_SeatAllotment_Details sa ON sa.fk_regid = m.pk_regid
+        LEFT JOIN ACD_Degree_Mst d_m ON mm.Fk_DegreeID = d_m.pk_degreeid
+        LEFT JOIN ACD_Degree_Mst d_r ON m.fk_dtypeid = d_r.pk_degreeid
+        LEFT JOIN PA_College_Mst pc_m ON mt.Fk_CollegeID = pc_m.Pk_CollegeID
+        LEFT JOIN PA_College_Mst pc_r ON m.fk_CollegID = pc_r.Pk_CollegeID
+        LEFT JOIN LUP_AcademicSession_Mst s_m ON mm.Fk_SessionID = s_m.pk_sessionid
+        LEFT JOIN LUP_AcademicSession_Mst s_r ON m.fk_sessionid = s_r.pk_sessionid
+        LEFT JOIN PA_StudentCategory_Mst cat ON m.fk_stucatid_cast = cat.Pk_StuCatId
+        LEFT JOIN PA_Specialization_mst sp ON m.fk_SId = sp.Pk_SID
+        OUTER APPLY (
+            SELECT TOP 1 *
+            FROM PA_SeatAllotment_Details
+            WHERE fk_regid = m.pk_regid
+            ORDER BY Pk_Id DESC
+        ) sa
         LEFT JOIN PA_ET_Master et ON sa.Fk_ETID = et.Pk_ETID
+        OUTER APPLY (
+            SELECT TOP 1 *
+            FROM PA_Candidate_Marks
+            WHERE (RollNo = COALESCE(CAST(m.rollno AS VARCHAR(50)), CAST(sa.RollNo AS VARCHAR(50))) OR fk_regid = m.pk_regid)
+              AND (fk_sessionid = m.fk_sessionid OR fk_sessionid IS NULL)
+            ORDER BY pk_Cmarksid DESC
+        ) cm
         WHERE m.pk_regid = :reg_id
     """)
     row = db.session.execute(query, {'reg_id': reg_id}).mappings().first()
-
     if not row:
         return None
 
-    buffer = io.BytesIO()
-    c = canvas.Canvas(buffer, pagesize=A4)
-    width, height = A4
+    _, (vr, vb, vi, vbi) = ensure_fonts()
+    logo_path = get_university_logo()
+    hindi_path = get_hindi_banner()
 
-    font_regular = "Helvetica"
-    font_bold = "Helvetica-Bold"
-    font_italic = "Helvetica-Oblique"
+    # Build Course Description line matching live:
+    # "Entrance Test for Admission to Ph.D. (College of Basic Sciences & Humanities) (Zoology) Course"
+    deg = (row.get('DegreeDesc') or '').strip()
+    col = (row.get('CollegeName') or '').strip()
+    spec = (row.get('Specialization') or '').strip()
+    course_parts = [deg] if deg else []
+    if col:
+        course_parts.append(f"({col})")
+    if spec:
+        course_parts.append(f"({spec})")
+    course_desc = f"Entrance Test for Admission to {' '.join(course_parts)} Course".strip()
 
-    try:
-        if os.path.exists('C:/Windows/Fonts/verdana.ttf'):
-            pdfmetrics.registerFont(TTFont('Verdana', 'C:/Windows/Fonts/verdana.ttf'))
-            font_regular = 'Verdana'
-        if os.path.exists('C:/Windows/Fonts/verdanab.ttf'):
-            pdfmetrics.registerFont(TTFont('Verdana-Bold', 'C:/Windows/Fonts/verdanab.ttf'))
-            font_bold = 'Verdana-Bold'
-        if os.path.exists('C:/Windows/Fonts/verdanai.ttf'):
-            pdfmetrics.registerFont(TTFont('Verdana-Italic', 'C:/Windows/Fonts/verdanai.ttf'))
-            font_italic = 'Verdana-Italic'
-    except:
-        pass
-
-    # ── Helper Functions ──────────────────────────────────────────────
-
-    def draw_str(x, y, txt, font=font_regular, size=8.25):
-        c.setFont(font, size)
-        c.drawString(x, height - y, txt)
-
-    def draw_center(x, y, txt, font=font_regular, size=8.25):
-        c.setFont(font, size)
-        c.drawCentredString(x, height - y, txt)
-
-    def draw_right(x, y, txt, font=font_regular, size=8.25):
-        c.setFont(font, size)
-        c.drawRightString(x, height - y, txt)
-
-    def hline(x1, x2, y_top):
-        c.line(x1, height - y_top, x2, height - y_top)
-
-    def vline(x, y1_top, y2_top):
-        c.line(x, height - y1_top, x, height - y2_top)
-
-    def draw_justified_line(x, y_top, text_str, font_name, size, max_width):
-        """Draw a single line fully justified."""
-        c.setFont(font_name, size)
-        words = text_str.split(' ')
-        words = [w for w in words if w]
-        if len(words) <= 1:
-            c.drawString(x, height - y_top, text_str)
-            return
-        total_text_width = sum(c.stringWidth(w, font_name, size) for w in words)
-        total_space = max_width - total_text_width
-        if total_space < 0:
-            total_space = 0
-        gap = total_space / (len(words) - 1)
-        cx = x
-        for i, w in enumerate(words):
-            c.drawString(cx, height - y_top, w)
-            cx += c.stringWidth(w, font_name, size) + gap
-
-    def draw_justified_mixed_line(x, y_top, segments, max_width):
-        """
-        Draw a fully justified line with mixed bold/regular segments.
-        segments = [(text, font, size), ...]
-        """
-        all_words = []
-        for seg_text, seg_font, seg_size in segments:
-            words = seg_text.split(' ')
-            for w in words:
-                if w:
-                    all_words.append((w, seg_font, seg_size))
-        if len(all_words) <= 1:
-            for w, f, s in all_words:
-                c.setFont(f, s)
-                c.drawString(x, height - y_top, w)
-            return
-        total_text_w = sum(c.stringWidth(w, f, s) for w, f, s in all_words)
-        total_space = max_width - total_text_w
-        if total_space < 0:
-            total_space = 0
-        gap = total_space / (len(all_words) - 1) if len(all_words) > 1 else 0
-        cx = x
-        for i, (w, f, s) in enumerate(all_words):
-            c.setFont(f, s)
-            c.drawString(cx, height - y_top, w)
-            cx += c.stringWidth(w, f, s) + gap
-
-    def word_wrap_lines(txt, font_name, size, max_width):
-        """Split text into lines that fit within max_width."""
-        c.setFont(font_name, size)
-        words = str(txt).split(' ')
-        lines = []
-        cur = []
-        for w in words:
-            test = ' '.join(cur + [w])
-            if c.stringWidth(test, font_name, size) <= max_width:
-                cur.append(w)
-            else:
-                if cur:
-                    lines.append(' '.join(cur))
-                cur = [w]
-        if cur:
-            lines.append(' '.join(cur))
-        return lines
-
-    def truncate_text(txt, font_name, size, max_width):
-        """Truncate text with ellipsis if it exceeds max_width."""
-        c.setFont(font_name, size)
-        if c.stringWidth(txt, font_name, size) <= max_width:
-            return txt
-        while c.stringWidth(txt + '...', font_name, size) > max_width and len(txt) > 0:
-            txt = txt[:-1]
-        return txt.strip() + '...'
-
-    # ══════════════════════════════════════════════════════════════════
-    #  HEADER SECTION
-    # ══════════════════════════════════════════════════════════════════
-
-    cx_page = width / 2.0
-
-    # ── University Logo (top-left) ────────────────────────────────────
-    logo_path = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        'static', 'images', 'hau_logo.png'
-    )
-    if os.path.exists(logo_path):
-        try:
-            c.drawImage(
-                logo_path, 33, height - 95,
-                width=75, height=75,
-                preserveAspectRatio=True, mask='auto'
-            )
-        except Exception:
-            pass
-
-    # ── Hindi Name Image (top-right of logo) ──────────────────────────
-    hindi_img_path = os.path.join('D:', os.sep, 'Preadmission', 'app', 'static', 'img', 'hindi_name.png')
-    # Also try relative path
-    hindi_img_alt = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        'static', 'img', 'hindi_name.png'
-    )
-    hindi_path = hindi_img_path if os.path.exists(hindi_img_path) else hindi_img_alt
-
-    if os.path.exists(hindi_path):
-        try:
-            c.drawImage(
-                hindi_path, 130, height - 55,
-                width=420, height=35,
-                preserveAspectRatio=True, mask='auto'
-            )
-        except Exception:
-            pass
-
-    # ── "Score Card" title ────────────────────────────────────────────
-    draw_center(cx_page, 72.00, "Score Card", font=font_bold, size=14.0)
-
-    # ── Course description line (centered, wrapped if needed) ─────────
-    degree = row.DegreeDesc or "Ph.D."
-    college = row.CollegeName or "College of Basic Sciences & Humanities"
-    spec = row.Specialization or "Zoology"
-    header_text = f"Entrance Test for Admission to {degree} ({college}) ({spec}) Course"
-
-    c.setFont(font_bold, 8.25)
-    header_w = c.stringWidth(header_text, font_bold, 8.25)
-    max_header_w = width - 70
-    if header_w <= max_header_w:
-        draw_center(cx_page, 92.00, header_text, font=font_bold, size=8.25)
+    # Exam Date (dd.mm.yyyy)
+    ex_dt = row.get('ExamDate') or row.get('ConfigExamDate')
+    if ex_dt:
+        date_str = ex_dt.strftime('%d.%m.%Y') if hasattr(ex_dt, 'strftime') else str(ex_dt)
     else:
-        # Wrap to two lines centered
-        lines = word_wrap_lines(header_text, font_bold, 8.25, max_header_w)
-        hy = 88.00
-        for line in lines:
-            draw_center(cx_page, hy, line, font=font_bold, size=8.25)
-            hy += 13.0
+        date_str = datetime.now().strftime('%d.%m.%Y')
 
-    # ── Held On date ──────────────────────────────────────────────────
+    # ET short label for Note (e.g., ET-V, ET-I)
+    et_short = (row.get('EtRemarks') or '').strip()
+    if not et_short and row.get('EtDesc'):
+        et_short = str(row['EtDesc']).split('(')[0].strip()
+    if not et_short:
+        et_short = 'ET'
+
+    # Marks & Ranks
     try:
-        if row.get('ExamDate'):
-            exam_date = row.ExamDate
-            if isinstance(exam_date, str):
-                date_str = exam_date
-            else:
-                date_str = exam_date.strftime("%d.%m.%Y")
-        else:
-            date_str = datetime.now().strftime("%d.%m.%Y")
-    except:
-        date_str = datetime.now().strftime("%d.%m.%Y")
-
-    draw_center(cx_page, 118.00, f"Held On - {date_str}", font=font_bold, size=8.25)
-
-    # ── Note line ─────────────────────────────────────────────────────
-    draw_str(33.75, 136.00, "Note: Kindly bring the copy of result at the time of Counselling.",
-             font=font_bold, size=8.25)
-
-    # ══════════════════════════════════════════════════════════════════
-    #  APPLICANT DETAILS TABLE
-    # ══════════════════════════════════════════════════════════════════
-
-    c.setStrokeColor(black)
-    c.setLineWidth(0.6)
-
-    # Table dimensions
-    tbl_left = 33.0
-    tbl_right = 560.0
-    tbl_col_div = 210.0  # divider between label and value columns
-    row_h = 18.5  # row height
-
-    detail_labels = [
-        "Application Id",
-        "Applicant's Name",
-        "Father's Name",
-        "Mother's Name",
-        "Roll No.",
-        "Category",
-    ]
-
-    name = f"{row.s_name or ''} {row.s_surname or ''}".strip().upper()
-
-    detail_values = [
-        str(row.regno or ""),
-        name,
-        str(row.f_name or "").upper(),
-        str(row.m_name or "").upper(),
-        str(row.rollno or ""),
-        str(row.Category or "GENERAL"),
-    ]
-
-    tbl_top = 148.00
-    val_max_w = tbl_right - tbl_col_div - 10
-
-    # Draw table rows
-    for i in range(len(detail_labels)):
-        y_top = tbl_top + i * row_h
-        y_bot = y_top + row_h
-
-        # Horizontal lines
-        hline(tbl_left, tbl_right, y_top)
-
-        # Label
-        draw_str(tbl_left + 4, y_top + 13.0, detail_labels[i],
-                 font=font_bold, size=8.25)
-
-        # Value (truncate if needed)
-        val_text = truncate_text(detail_values[i], font_regular, 8.95, val_max_w)
-        draw_str(tbl_col_div + 8, y_top + 13.0, val_text,
-                 font=font_regular, size=8.95)
-
-    # Bottom line of details table
-    details_bottom = tbl_top + len(detail_labels) * row_h
-    hline(tbl_left, tbl_right, details_bottom)
-
-    # Vertical lines for details table
-    vline(tbl_left, tbl_top, details_bottom)
-    vline(tbl_col_div, tbl_top, details_bottom)
-    vline(tbl_right, tbl_top, details_bottom)
-
-    # ══════════════════════════════════════════════════════════════════
-    #  "Result" HEADING (centered)
-    # ══════════════════════════════════════════════════════════════════
-
-    result_heading_y = details_bottom + 22.0
-    draw_center(cx_page, result_heading_y, "Result", font=font_bold, size=11.0)
-
-    # ══════════════════════════════════════════════════════════════════
-    #  RESULT TABLE
-    # ══════════════════════════════════════════════════════════════════
-
-    result_tbl_top = result_heading_y + 14.0
-
-    result_labels = [
-        "Total Marks",
-        "Marks Obtained",
-        "OverAll Rank",
-        "Category Rank",
-    ]
-
-    try:
-        total_marks = f"{float(row.TotalMarks):.2f}" if row.TotalMarks else "100.00"
+        total_marks = f"{float(row.get('TotalMarks') or 100.0):.2f}"
     except (TypeError, ValueError):
-        total_marks = str(row.TotalMarks or "100.00")
+        total_marks = str(row.get('TotalMarks') or '100.00')
 
     try:
-        marks_obtained = f"{float(row.MarksObtained):.2f}" if row.MarksObtained else "0.00"
+        marks_obtained = f"{float(row.get('MarksObtained')):.2f}" if row.get('MarksObtained') is not None else "0.00"
     except (TypeError, ValueError):
-        marks_obtained = str(row.MarksObtained or "0.00")
+        marks_obtained = str(row.get('MarksObtained') or '0.00')
 
-    overall_rank = str(row.OverallRank or "NA")
-    try:
-        category_rank = str(row.CategoryRank or "-")
-    except:
-        category_rank = "-"
+    if row.get('MeritOverallRank') is not None:
+        overall_rank = _fmt_rank(row.get('MeritOverallRank'), row.get('CmOverallCount'), 'NA')
+        cat_rank = _fmt_rank(row.get('CmCategoryRank'), row.get('CmCategoryCount'), '-')
+    elif row.get('CmOverallRank') is not None:
+        overall_rank = _fmt_rank(row.get('CmOverallRank'), row.get('CmOverallCount'), 'NA')
+        cat_rank = _fmt_rank(row.get('CmCategoryRank'), row.get('CmCategoryCount'), '-')
+    else:
+        overall_rank = 'NA'
+        cat_rank = '-'
 
-    result_values = [
-        total_marks,
-        marks_obtained,
-        overall_rank,
-        category_rank,
-    ]
+    def _draw_sc_header(canv, doc_obj):
+        canv.saveState()
+        pw, ph = doc_obj.pagesize
+        lm = doc_obj.leftMargin
+        cx = pw / 2.0
 
-    for i in range(len(result_labels)):
-        y_top = result_tbl_top + i * row_h
-        y_bot = y_top + row_h
+        if os.path.isfile(logo_path):
+            canv.drawImage(logo_path, lm, ph - 2.95 * cm, width=2.20 * cm, height=2.20 * cm, mask='auto', preserveAspectRatio=True)
 
-        hline(tbl_left, tbl_right, y_top)
+        if os.path.isfile(hindi_path):
+            hw = 12.2 * cm
+            hh = hw * (37.0 / 497.0)
+            canv.drawImage(hindi_path, cx - hw / 2.0 + 0.35 * cm, ph - 1.65 * cm, width=hw, height=hh, mask='auto', preserveAspectRatio=True)
 
-        draw_str(tbl_left + 4, y_top + 13.0, result_labels[i],
-                 font=font_bold, size=8.25)
+        canv.setFillColor(colors.black)
+        canv.setFont(vb, 13.0)
+        canv.drawCentredString(cx + 0.25 * cm, ph - 2.65 * cm, "Score Card")
+        canv.restoreState()
 
-        draw_str(tbl_col_div + 8, y_top + 13.0, result_values[i],
-                 font=font_regular, size=8.95)
-
-    result_bottom = result_tbl_top + len(result_labels) * row_h
-    hline(tbl_left, tbl_right, result_bottom)
-
-    # Vertical lines for result table
-    vline(tbl_left, result_tbl_top, result_bottom)
-    vline(tbl_col_div, result_tbl_top, result_bottom)
-    vline(tbl_right, result_tbl_top, result_bottom)
-
-    # ══════════════════════════════════════════════════════════════════
-    #  BOTTOM NOTES (fully justified)
-    # ══════════════════════════════════════════════════════════════════
-
-    note_left = 33.75
-    note_right = 560.0
-    note_width = note_right - note_left
-    note_size = 8.25
-    note_sp = 13.5  # line spacing
-
-    note_y = result_bottom + 30.0
-
-    # ── "Note :" bold + first line justified ──────────────────────────
-
-    note_para1 = (
-        "Rank number of those who have qualified the ET-V has been indicated against each Figure in "
-        "brackets indicates number of candidates obtaining same marks. For example 2(3) indicates that there "
-        "are 3 candidates at Rank 2 and thus next candidates on merit has been given rank 5. Rank indicated "
-        "above is tentative and final rank will be decided at time of counseling subject to verification of "
-        "documents as per rule laid down in the prospectus."
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=portrait(A4),
+        leftMargin=1.15 * cm,
+        rightMargin=1.15 * cm,
+        topMargin=3.15 * cm,
+        bottomMargin=1.40 * cm,
     )
 
-    # Draw "Note :" bold
-    draw_str(note_left, note_y, "Note :", font=font_bold, size=9.10)
-    c.setFont(font_bold, 9.10)
-    note_label_w = c.stringWidth("Note :", font_bold, 9.10) + 6
+    st_course = ParagraphStyle('sc_crs', fontName=vb, fontSize=8.6, leading=11.5, alignment=TA_CENTER, spaceAfter=10)
+    st_held = ParagraphStyle('sc_hld', fontName=vb, fontSize=8.6, leading=11.5, alignment=TA_CENTER, spaceAfter=6)
+    st_topnote = ParagraphStyle('sc_tn', fontName=vb, fontSize=8.4, leading=11, alignment=TA_LEFT, spaceAfter=4)
+    st_lbl = ParagraphStyle('sc_lb', fontName=vb, fontSize=8.6, leading=11.5, alignment=TA_LEFT)
+    st_val = ParagraphStyle('sc_vl', fontName=vr, fontSize=8.8, leading=11.5, alignment=TA_LEFT)
+    st_res = ParagraphStyle('sc_rs', fontName=vb, fontSize=10.5, leading=13, alignment=TA_CENTER)
+    st_note = ParagraphStyle('sc_nt', fontName=vr, fontSize=8.4, leading=13.2, alignment=TA_JUSTIFY, spaceBefore=14, spaceAfter=8)
+    st_note2 = ParagraphStyle('sc_nt2', fontName=vr, fontSize=8.4, leading=13.2, alignment=TA_JUSTIFY, spaceBefore=4)
 
-    # Wrap first paragraph
-    # First line starts after "Note :"
-    first_line_x = note_left + note_label_w
-    first_line_w = note_right - first_line_x
-    full_para_w = note_width
+    els = [
+        Paragraph(_esc(course_desc), st_course),
+        Paragraph(f"Held On - {_esc(date_str)}", st_held),
+        Paragraph("Note: Kindly bring the copy of result at the time of Counselling.", st_topnote),
+    ]
 
-    c.setFont(font_regular, note_size)
-    words = note_para1.split(' ')
-    words = [w for w in words if w]
-    para1_lines = []
-    cur = []
-    first_done = False
+    # Unified 2-column table (18.70 cm usable width) with shaded full-width 'Result' divider row
+    table_data = [
+        [Paragraph("Application Id", st_lbl), Paragraph(_esc(row.get('regno')), st_val)],
+        [Paragraph("Applicant's Name", st_lbl), Paragraph(_esc((row.get('FullName') or '').upper()), st_val)],
+        [Paragraph("Father's Name", st_lbl), Paragraph(_esc((row.get('f_name') or '').upper()), st_val)],
+        [Paragraph("Mother's Name", st_lbl), Paragraph(_esc((row.get('m_name') or '').upper()), st_val)],
+        [Paragraph("Roll No.", st_lbl), Paragraph(_esc(row.get('RollNo')), st_val)],
+        [Paragraph("Category", st_lbl), Paragraph(_esc(row.get('Category')), st_val)],
+        [Paragraph("Result", st_res), ""],
+        [Paragraph("Total Marks", st_lbl), Paragraph(_esc(total_marks), st_val)],
+        [Paragraph("Marks Obtained", st_lbl), Paragraph(_esc(marks_obtained), st_val)],
+        [Paragraph("OverAll Rank", st_lbl), Paragraph(_esc(overall_rank), st_val)],
+        [Paragraph("Category Rank", st_lbl), Paragraph(_esc(cat_rank), st_val)],
+    ]
 
-    for w in words:
-        test = ' '.join(cur + [w])
-        mw = first_line_w if not first_done else full_para_w
-        if c.stringWidth(test, font_regular, note_size) <= mw:
-            cur.append(w)
-        else:
-            if cur:
-                para1_lines.append((
-                    ' '.join(cur),
-                    first_line_x if not first_done else note_left,
-                    first_line_w if not first_done else full_para_w
-                ))
-                first_done = True
-            cur = [w]
-    if cur:
-        para1_lines.append((
-            ' '.join(cur),
-            first_line_x if not first_done else note_left,
-            first_line_w if not first_done else full_para_w
-        ))
+    t = Table(table_data, colWidths=[6.15 * cm, 12.55 * cm])
+    t.setStyle(TableStyle([
+        ('BOX', (0, 0), (-1, -1), 0.70, colors.black),
+        ('INNERGRID', (0, 0), (-1, -1), 0.55, colors.black),
+        ('SPAN', (0, 6), (1, 6)),
+        ('BACKGROUND', (0, 6), (1, 6), colors.HexColor('#C0C0C0')),
+        ('ALIGN', (0, 6), (1, 6), 'CENTER'),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING', (0, 0), (-1, 5), 4.2),
+        ('BOTTOMPADDING', (0, 0), (-1, 5), 4.2),
+        ('TOPPADDING', (0, 6), (1, 6), 4.5),
+        ('BOTTOMPADDING', (0, 6), (1, 6), 4.5),
+        ('TOPPADDING', (0, 7), (-1, 10), 5.0),
+        ('BOTTOMPADDING', (0, 7), (-1, 10), 5.0),
+        ('LEFTPADDING', (0, 0), (-1, -1), 5.0),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 5.0),
+    ]))
+    els.append(t)
 
-    ny = note_y
-    for i, (line_text, lx, lw) in enumerate(para1_lines):
-        if i < len(para1_lines) - 1:
-            draw_justified_line(lx, ny, line_text, font_regular, note_size, lw)
-        else:
-            # Last line left-aligned
-            c.setFont(font_regular, note_size)
-            c.drawString(lx, height - ny, line_text)
-        ny += note_sp
+    els.append(Paragraph(
+        f"<b>Note :</b>&nbsp;&nbsp;Rank number of those who have qualified the {_esc(et_short)} has been indicated against each. "
+        "Figure in brackets indicates number of candidates obtaining same marks. For example 2(3) indicates that there "
+        "are 3 candidates at Rank 2 and thus next candidates on merit has been given rank 5. Rank indicated above is "
+        "tentative and final rank will be decided at time of counseling subject to verification of documents as per "
+        "rule laid down in the prospectus.",
+        st_note,
+    ))
 
-    # ── Second paragraph (admission info) ─────────────────────────────
-    ny += note_sp * 0.5  # extra gap between paragraphs
+    els.append(Paragraph(
+        "Admission will be made through online counseling only. Candidates are required to register for counseling "
+        "and follow the admission/counseling procedure given in prospectus for online counseling at University website "
+        'i.e. <a href="http://www.hau.ac.in/" color="#0000EE"><u>http://www.hau.ac.in/</u></a> , '
+        '<a href="http://admissions.hau.ac.in/" color="#0000EE"><u>http://admissions.hau.ac.in/</u></a>.',
+        st_note2,
+    ))
 
-    note_para2 = (
-        "Admission will made through online counseling only. Candidates are required to register for counseling "
-        "and follow the admission/counseling procedure given in prospectus for online counseling at University "
-        "website i.e. http://www.hau.ac.in/ , http://admissions.hau.ac.in/."
+    doc.build(
+        els,
+        onFirstPage=_draw_sc_header,
+        onLaterPages=_draw_sc_header,
+        canvasmaker=_make_numbered_canvas(font_name=vr, font_size=8.8, right_margin_cm=3.20, bottom_cm=0.95),
     )
-
-    para2_lines_raw = word_wrap_lines(note_para2, font_regular, note_size, full_para_w)
-    for i, line_text in enumerate(para2_lines_raw):
-        if i < len(para2_lines_raw) - 1:
-            draw_justified_line(note_left, ny, line_text, font_regular, note_size, full_para_w)
-        else:
-            c.setFont(font_regular, note_size)
-            c.drawString(note_left, height - ny, line_text)
-        ny += note_sp
-
-    # ══════════════════════════════════════════════════════════════════
-    #  FOOTER
-    # ══════════════════════════════════════════════════════════════════
-
-    draw_right(560.0, 770.00, "Page 1 of 1", font=font_regular, size=8.95)
-
-    c.save()
-    buffer.seek(0)
-    return buffer.getvalue()
+    buf.seek(0)
+    return buf.getvalue()

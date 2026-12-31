@@ -32,8 +32,9 @@
         </tr>
         <tr>
             <td colspan="7" style="text-align: center; padding-top: 15px;">
-                <button type="submit" class="btn btn-save">SEARCH</button>
-                <button type="button" class="btn btn-reset" onclick="window.location.href='{{ url_for('reports.candidate_dashboard_counselling') }}'">RESET</button>
+                <button type="submit" name="action" value="view" class="btn btn-save">VIEW</button>
+                <button type="submit" name="action" value="export" class="btn btn-save" style="background:#17a2b8; border-color:#17a2b8; margin-left: 6px;">REPORT (EXCEL)</button>
+                <button type="button" class="btn btn-reset" onclick="window.location.href='{{ url_for('reports.candidate_dashboard_counselling') }}'" style="margin-left: 6px;">RESET</button>
             </td>
         </tr>
         </form>

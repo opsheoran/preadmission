@@ -1,10 +1,25 @@
-from flask import Blueprint, render_template, request, redirect, url_for, flash, send_file
+from flask import Blueprint, render_template, request, redirect, url_for, flash, send_file, jsonify, session, current_app
 from app import db
 from app.models import PA_ET_Master, AcademicSession, PA_Exam_Center_Mst, PA_Exam_Center_Trn, StaffType_Mst, StaffCategory_Mst, PA_ExternalStaff_Trn, PA_Exemption_Mst, PA_Exemption_Detail, PA_StaffDuties_Mst, PA_StaffDuties_Trn
 from datetime import datetime
+import csv
+import io
 import json
+import os
+import re
 import collections
 from app.utils_pdf import render_to_pdf
+from app.pdf_duty_letter_generator import generate_duty_letters_pdf
+from app.security import ALLOWED_DOC_EXTENSIONS, safe_download_filename, sanitize_excel_cell, validate_upload_file
+from app.erp_staff_service import (
+    dispatch_duty_letters_to_portal,
+    ensure_portal_dispatch_table,
+    get_dispatch_status_map,
+    get_erp_filter_masters,
+    search_erp_employees,
+)
+from sqlalchemy import text
+from sqlalchemy.orm import joinedload
 
 invigilator_bp = Blueprint('invigilator', __name__, url_prefix='/invigilator')
 
@@ -256,12 +271,24 @@ def exam_center_master():
         pagination = query.order_by(PA_Exam_Center_Mst.name.asc()).paginate(page=page, per_page=10, error_out=False)
         centers = pagination.items
 
+    paper_distributions = []
+    try:
+        from sqlalchemy import text
+        dist_res = db.session.execute(text("SELECT PatternName FROM PA_PaperDistribution_Mst ORDER BY Pk_PatternID ASC")).fetchall()
+        if dist_res:
+            paper_distributions = [r[0] for r in dist_res]
+        else:
+            paper_distributions = ['Sequential Distribution', 'Zig Zag', 'Row Wise', 'Column Wise']
+    except Exception as e:
+        paper_distributions = ['Sequential Distribution', 'Zig Zag', 'Row Wise', 'Column Wise']
+
     return render_template('invigilator/exam_center_master.html',
                            sessions=sessions,
                            ets=ets,
                            centers=centers,
                            edit_center=edit_center,
                            existing_rooms_json=existing_rooms_json,
+                           paper_distributions=paper_distributions,
                            pagination=pagination,
                            selected_session_id=selected_session_id,
                            selected_et_id=selected_et_id)
@@ -508,6 +535,264 @@ def delete_staff_category(id):
         flash('Cannot delete this Staff Category as it is used in other records.', 'error')
     return redirect(url_for('invigilator.staff_category_master'))
 
+def _build_external_staff_sample_xlsx() -> bytes:
+    """Build the official External Staff bulk-upload .xlsx template."""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "External Staff"
+
+    headers = ['Sr. No.', 'Name', 'Department', 'Designation', 'Contact No']
+    header_font = Font(bold=True, color='FFFFFF', size=11)
+    header_fill = PatternFill(start_color='2D5A27', end_color='2D5A27', fill_type='solid')
+    thin_border = Border(
+        left=Side(style='thin', color='BFBFBF'),
+        right=Side(style='thin', color='BFBFBF'),
+        top=Side(style='thin', color='BFBFBF'),
+        bottom=Side(style='thin', color='BFBFBF'),
+    )
+    align_center = Alignment(horizontal='center', vertical='center')
+    align_left = Alignment(horizontal='left', vertical='center')
+
+    for col_idx, h in enumerate(headers, 1):
+        cell = ws.cell(row=1, column=col_idx, value=h)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.border = thin_border
+        cell.alignment = align_center
+    ws.row_dimensions[1].height = 24
+
+    sample_rows = [
+        (1, 'Dr. Sunita Sharma', 'BDSS', 'Principal', '9812345678'),
+        (2, 'Rajesh Kumar', 'BDSS', 'Invigilator', '9812345679'),
+        (3, 'Manoj Verma', 'BDSS', 'Clerk', '9812345680'),
+    ]
+    for row_idx, row_vals in enumerate(sample_rows, 2):
+        for col_idx, val in enumerate(row_vals, 1):
+            cell = ws.cell(row=row_idx, column=col_idx, value=val)
+            cell.border = thin_border
+            cell.alignment = align_center if col_idx in (1, 5) else align_left
+            if col_idx == 5:
+                cell.number_format = '@'
+
+    widths = {1: 10, 2: 28, 3: 24, 4: 22, 5: 16}
+    for col_idx, w in widths.items():
+        ws.column_dimensions[openpyxl.utils.get_column_letter(col_idx)].width = w
+    ws.freeze_panes = 'A2'
+
+    ws_info = wb.create_sheet(title="Instructions")
+    instructions = [
+        ("CCS HAU Pre-Admission - External Staff Bulk Upload Guide", True),
+        ("", False),
+        ("1. Keep Row 1 headers intact on the 'External Staff' sheet: Sr. No. | Name | Department | Designation | Contact No.", False),
+        ("2. Replace the 3 sample rows with actual staff provided by the external School / College.", False),
+        ("3. Name and Department (School short name / Institution name, e.g., BDSS, CRPS, DAVPPS, GJSS, VBPS, OPJMS) are mandatory.", False),
+        ("4. Enter 'Principal' (or 'Vice Principal' / 'Centre Supdt.') in Designation for the school head so you can filter and assign them as 'Centre Supdt.' in Staff Duties Master.", False),
+        ("5. Contact No should be a 10-digit mobile number (optional).", False),
+        ("6. Save as .xlsx and upload via Invigilator -> External Staff Master -> Select File -> IMPORT & SAVE after choosing the ET Type.", False),
+        ("7. Re-uploading the same file is safe: duplicate records (same ET + Name + Department) are skipped automatically.", False),
+    ]
+    for r_idx, (line, is_bold) in enumerate(instructions, 1):
+        c = ws_info.cell(row=r_idx, column=1, value=line)
+        if is_bold:
+            c.font = Font(bold=True, size=12, color='2D5A27')
+    ws_info.column_dimensions['A'].width = 115
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def _clean_import_text(val, max_len: int = 250) -> str:
+    if val is None:
+        return ''
+    s = str(val).strip()
+    # Neutralize accidental Excel formula prefix if present
+    while s and s[0] in ('=', '+', '@'):
+        s = s[1:].strip()
+    return s[:max_len]
+
+
+def _clean_import_phone(val) -> str:
+    if val is None:
+        return ''
+    if isinstance(val, (int, float)):
+        if val != val:  # NaN
+            return ''
+        s = str(int(round(val)))
+    else:
+        s = str(val).strip()
+        if re.fullmatch(r'\d+\.0+', s):
+            s = s.split('.')[0]
+    s = re.sub(r'[^0-9+\-, /]', '', s).strip()
+    return s[:50]
+
+
+@invigilator_bp.route('/external-staff-master/sample-excel', methods=['GET'])
+def external_staff_sample_excel():
+    """Download exact .xlsx template for External Staff bulk upload."""
+    data = _build_external_staff_sample_xlsx()
+    return send_file(
+        io.BytesIO(data),
+        download_name='External_Staff_Sample.xlsx',
+        as_attachment=True,
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+
+
+@invigilator_bp.route('/external-staff-master/import-excel', methods=['POST'])
+def external_staff_import_excel():
+    """Bulk import external school/college staff from .xlsx (or .csv) into PA_ExternalStaff_Trn."""
+    et_id = request.form.get('et_id', type=int) or request.form.get('import_et_id', type=int)
+    if not et_id:
+        flash('Please select ET Type before importing Excel.', 'error')
+        return redirect(url_for('invigilator.external_staff_master'))
+
+    et_obj = PA_ET_Master.query.get(et_id)
+    if not et_obj:
+        flash('Invalid Entrance Test selected.', 'error')
+        return redirect(url_for('invigilator.external_staff_master'))
+
+    f = request.files.get('excel_file')
+    if not f or not f.filename:
+        flash('Please select an Excel (.xlsx) file to upload.', 'error')
+        return redirect(url_for('invigilator.external_staff_master', search_et_id=et_id))
+
+    ext = os.path.splitext(f.filename)[1].lower()
+    if ext == '.xls':
+        flash('Legacy .xls binary format is not supported. Please download "Sample Excel" (.xlsx) or save your file as .xlsx and upload again.', 'error')
+        return redirect(url_for('invigilator.external_staff_master', search_et_id=et_id))
+
+    safe_name, upload_err = validate_upload_file(f, {'.xlsx', '.csv'})
+    if upload_err:
+        flash(upload_err, 'error')
+        return redirect(url_for('invigilator.external_staff_master', search_et_id=et_id))
+
+    try:
+        raw_bytes = f.read()
+        raw_rows = []
+        if ext == '.xlsx':
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True, read_only=True)
+            ws = wb.worksheets[0]
+            for r in ws.iter_rows(values_only=True):
+                raw_rows.append(list(r))
+            wb.close()
+        else:
+            text_data = raw_bytes.decode('utf-8-sig', errors='replace')
+            for r in csv.reader(io.StringIO(text_data)):
+                raw_rows.append(r)
+
+        # Strip completely empty rows
+        non_empty = [r for r in raw_rows if any(c is not None and str(c).strip() != '' for c in r)]
+        if not non_empty:
+            flash('Uploaded file is empty. Please fill staff rows using the Sample Excel format.', 'error')
+            return redirect(url_for('invigilator.external_staff_master', search_et_id=et_id))
+
+        # Detect header columns flexibly
+        header_row = [str(c or '').strip().lower() for c in non_empty[0]]
+        col_map = {}
+        for idx, h in enumerate(header_row):
+            h_norm = re.sub(r'[^a-z0-9]+', '', h)
+            if h_norm in ('name', 'staffname', 'employeename', 'empname') and 'name' not in col_map:
+                col_map['name'] = idx
+            elif h_norm in ('department', 'dept', 'school', 'schoolname', 'college', 'institution', 'center', 'centre') and 'department' not in col_map:
+                col_map['department'] = idx
+            elif h_norm in ('designation', 'desig', 'post', 'role', 'duty') and 'designation' not in col_map:
+                col_map['designation'] = idx
+            elif h_norm in ('contactno', 'contact', 'mobile', 'mobileno', 'phone', 'phoneno') and 'contact' not in col_map:
+                col_map['contact'] = idx
+
+        has_header = 'name' in col_map
+        data_rows = non_empty[1:] if has_header else non_empty
+        if not has_header:
+            # Positional fallback: 5+ columns (Sr, Name, Dept, Desig, Contact) or 4 columns (Name, Dept, Desig, Contact)
+            if len(non_empty[0]) >= 5:
+                col_map = {'name': 1, 'department': 2, 'designation': 3, 'contact': 4}
+            else:
+                col_map = {'name': 0, 'department': 1, 'designation': 2, 'contact': 3}
+
+        # Existing records for this ET for duplicate prevention
+        existing_rows = db.session.query(PA_ExternalStaff_Trn.name, PA_ExternalStaff_Trn.department).filter_by(fk_et_id=et_id).all()
+        existing_keys = {
+            ((n or '').strip().lower(), (d or '').strip().lower())
+            for n, d in existing_rows
+            if n
+        }
+
+        max_id = db.session.query(db.func.max(PA_ExternalStaff_Trn.id)).scalar() or 0
+        inserted = 0
+        dup_skipped = 0
+        blank_skipped = 0
+
+        def _get(row_vals, key):
+            i = col_map.get(key)
+            if i is None or i >= len(row_vals):
+                return None
+            return row_vals[i]
+
+        for r in data_rows:
+            name = _clean_import_text(_get(r, 'name'), 250)
+            dept = _clean_import_text(_get(r, 'department'), 250)
+            desig = _clean_import_text(_get(r, 'designation'), 250)
+            contact = _clean_import_phone(_get(r, 'contact'))
+
+            if not name:
+                blank_skipped += 1
+                continue
+            key = (name.lower(), dept.lower())
+            if key in existing_keys:
+                dup_skipped += 1
+                continue
+
+            max_id += 1
+            db.session.add(PA_ExternalStaff_Trn(
+                id=max_id,
+                fk_et_id=et_id,
+                name=name,
+                department=dept,
+                designation=desig,
+                contact_no=contact,
+            ))
+            existing_keys.add(key)
+            inserted += 1
+
+        db.session.commit()
+        parts = [f"Imported {inserted} external staff record(s) for {et_obj.description}."]
+        if dup_skipped:
+            parts.append(f"{dup_skipped} duplicate(s) skipped.")
+        if blank_skipped:
+            parts.append(f"{blank_skipped} blank row(s) skipped.")
+        flash(" ".join(parts), 'success' if inserted else 'warning')
+    except Exception as e:
+        db.session.rollback()
+        flash(f'Error importing Excel file: {str(e)}', 'error')
+
+    return redirect(url_for('invigilator.external_staff_master', search_et_id=et_id))
+
+
+@invigilator_bp.route('/external-staff-master/bulk-delete', methods=['POST'])
+def bulk_delete_external_staff():
+    """Delete multiple selected External Staff records at once."""
+    search_et_id = request.form.get('search_et_id', type=int)
+    search_dept = (request.form.get('search_dept') or '').strip()
+    ids = [int(x) for x in request.form.getlist('selected_staff_ids') if str(x).isdigit()]
+    if not ids:
+        flash('Please select at least one External Staff row to delete.', 'error')
+        return redirect(url_for('invigilator.external_staff_master', search_et_id=search_et_id, search_dept=search_dept))
+    try:
+        deleted = PA_ExternalStaff_Trn.query.filter(PA_ExternalStaff_Trn.id.in_(ids)).delete(synchronize_session=False)
+        db.session.commit()
+        flash(f'Deleted {deleted} external staff record(s) successfully.', 'success')
+    except Exception as e:
+        db.session.rollback()
+        flash(f'Cannot delete selected records: {str(e)}', 'error')
+    return redirect(url_for('invigilator.external_staff_master', search_et_id=search_et_id, search_dept=search_dept))
+
+
 @invigilator_bp.route('/external-staff-master', methods=['GET', 'POST'])
 def external_staff_master():
     edit_id = request.args.get('edit_id', type=int)
@@ -517,15 +802,17 @@ def external_staff_master():
         try:
             staff_id = request.form.get('staff_id')
             et_id = request.form.get('et_id')
-            name = request.form.get('name')
-            department = request.form.get('department')
-            designation = request.form.get('designation')
-            contact_no = request.form.get('contact_no')
+            name = (request.form.get('name') or '').strip()
+            department = (request.form.get('department') or '').strip()
+            designation = (request.form.get('designation') or '').strip()
+            contact_no = (request.form.get('contact_no') or '').strip()
+            ret_et_id = request.form.get('search_et_id', type=int) or (int(et_id) if et_id and str(et_id).isdigit() else None)
+            ret_dept = (request.form.get('search_dept') or '').strip()
 
             if not et_id or not name:
                 flash('Entrance Test and Name are mandatory.', 'error')
-                return redirect(url_for('invigilator.external_staff_master'))
-                
+                return redirect(url_for('invigilator.external_staff_master', search_et_id=ret_et_id, search_dept=ret_dept))
+
             # Validate ET exists
             if not PA_ET_Master.query.get(et_id):
                 flash('Invalid Entrance Test selected.', 'error')
@@ -554,7 +841,7 @@ def external_staff_master():
                 flash('External Staff saved successfully!', 'success')
 
             db.session.commit()
-            return redirect(url_for('invigilator.external_staff_master'))
+            return redirect(url_for('invigilator.external_staff_master', search_et_id=ret_et_id, search_dept=ret_dept))
         except Exception as e:
             db.session.rollback()
             flash(f'An error occurred: {str(e)}', 'error')
@@ -564,36 +851,59 @@ def external_staff_master():
     if active_session:
         ets = PA_ET_Master.query.filter_by(fk_session_id=active_session.id).order_by(PA_ET_Master.dated.desc()).all()
     else:
-        # Fallback to last 2 sessions if no active session is marked
         sessions = AcademicSession.query.order_by(AcademicSession.session_name.desc()).limit(2).all()
         session_ids = [s.id for s in sessions]
         ets = PA_ET_Master.query.filter(PA_ET_Master.fk_session_id.in_(session_ids)).order_by(PA_ET_Master.dated.desc()).all()
-    
-    # Handle search filter
+
+    # Handle search filters
     search_et_id = request.args.get('search_et_id', type=int)
-    
+    search_dept = (request.args.get('search_dept') or '').strip()
+    search_q = (request.args.get('search_q') or '').strip()
+
+    dept_q = db.session.query(PA_ExternalStaff_Trn.department).filter(
+        PA_ExternalStaff_Trn.department != None,
+        PA_ExternalStaff_Trn.department != ''
+    )
+    if search_et_id:
+        dept_q = dept_q.filter(PA_ExternalStaff_Trn.fk_et_id == search_et_id)
+    departments = [d[0] for d in dept_q.distinct().order_by(PA_ExternalStaff_Trn.department.asc()).all() if d[0]]
+
     query = PA_ExternalStaff_Trn.query
     if search_et_id:
         query = query.filter_by(fk_et_id=search_et_id)
     else:
-        # Filter out records where name is None by default if no search is provided
-        # or just sort them so they appear at the end
         query = query.filter(PA_ExternalStaff_Trn.name != None)
+    if search_dept:
+        query = query.filter(PA_ExternalStaff_Trn.department == search_dept)
+    if search_q:
+        like_pat = f"%{search_q}%"
+        query = query.filter(
+            db.or_(
+                PA_ExternalStaff_Trn.name.like(like_pat),
+                PA_ExternalStaff_Trn.designation.like(like_pat),
+                PA_ExternalStaff_Trn.department.like(like_pat),
+                PA_ExternalStaff_Trn.contact_no.like(like_pat),
+            )
+        )
 
     page = request.args.get('page', 1, type=int)
-    pagination = query.order_by(PA_ExternalStaff_Trn.name.asc()).paginate(page=page, per_page=10, error_out=False)
+    pagination = query.order_by(PA_ExternalStaff_Trn.department.asc(), PA_ExternalStaff_Trn.name.asc()).paginate(page=page, per_page=15, error_out=False)
     staff_list = pagination.items
 
-    return render_template('invigilator/external_staff_master.html', 
-                           ets=ets, 
-                           staff_list=staff_list, 
-                           edit_staff=edit_staff, 
+    return render_template('invigilator/external_staff_master.html',
+                           ets=ets,
+                           staff_list=staff_list,
+                           edit_staff=edit_staff,
                            pagination=pagination,
-                           search_et_id=search_et_id)
+                           search_et_id=search_et_id,
+                           search_dept=search_dept,
+                           search_q=search_q,
+                           departments=departments)
 
 @invigilator_bp.route('/delete-external-staff/<int:id>')
 def delete_external_staff(id):
     search_et_id = request.args.get('search_et_id')
+    search_dept = request.args.get('search_dept', '')
     try:
         staff = PA_ExternalStaff_Trn.query.get_or_404(id)
         db.session.delete(staff)
@@ -602,103 +912,385 @@ def delete_external_staff(id):
     except Exception as e:
         db.session.rollback()
         flash('Cannot delete this External Staff.', 'error')
-    return redirect(url_for('invigilator.external_staff_master', search_et_id=search_et_id))
+    return redirect(url_for('invigilator.external_staff_master', search_et_id=search_et_id, search_dept=search_dept))
+
+@invigilator_bp.route('/api/erp-employees', methods=['GET'])
+def api_erp_employees():
+    """Live HAU ERP (`SAL_Employee_Mst`) search for Invigilator Staff Allocation & Exemption."""
+    et_id = request.args.get('et_id', type=int)
+    exclude_ex = request.args.get('exclude_exempted', '0') in ('1', 'true', 'yes')
+    limit = request.args.get('limit', 150, type=int)
+    filters = {
+        'emp_code': request.args.get('emp_code', ''),
+        'emp_name': request.args.get('emp_name', ''),
+        'dept_id': request.args.get('dept_id', ''),
+        'desig_id': request.args.get('desig_id', ''),
+        'loc_id': request.args.get('loc_id', ''),
+        'city_id': request.args.get('city_id', ''),
+        'nature_id': request.args.get('nature_id', ''),
+        'controlling_id': request.args.get('controlling_id', ''),
+        'grade_id': request.args.get('grade_id', ''),
+        'grade_pay': request.args.get('grade_pay', ''),
+        'gender': request.args.get('gender', ''),
+    }
+    rows = search_erp_employees(filters, et_id=et_id, exclude_exempted=exclude_ex, limit=limit)
+    return jsonify({'success': True, 'count': len(rows), 'employees': rows})
+
+
+@invigilator_bp.route('/api/center-rooms/<int:center_id>', methods=['GET'])
+def api_center_rooms(center_id):
+    rooms = PA_Exam_Center_Trn.query.filter_by(fk_exam_center_id=center_id).order_by(PA_Exam_Center_Trn.order_by.asc(), PA_Exam_Center_Trn.id.asc()).all()
+    return jsonify({'success': True, 'rooms': [{'id': r.id, 'name': r.room_no, 'capacity': r.room_capacity} for r in rooms]})
+
+
+@invigilator_bp.route('/api/et-centers/<int:et_id>', methods=['GET'])
+def api_et_centers(et_id):
+    """Return Exam Centers and ET Date for a given Entrance Test."""
+    et = PA_ET_Master.query.get(et_id)
+    centers = PA_Exam_Center_Mst.query.filter_by(fk_et_id=et_id).order_by(
+        db.case((PA_Exam_Center_Mst.order_by == None, 1), else_=0),
+        PA_Exam_Center_Mst.order_by.asc(),
+        PA_Exam_Center_Mst.name.asc(),
+    ).all()
+    return jsonify({
+        'success': True,
+        'et_date': et.dated.strftime('%d/%m/%Y') if et and et.dated else '',
+        'centers': [{'id': c.id, 'name': c.name, 'code': c.code or ''} for c in centers],
+    })
+
+
+@invigilator_bp.route('/api/category-remuneration', methods=['GET'])
+def api_category_remuneration():
+    """Return configured Remuneration Type, Rate, and From/To dates for an ET + Staff Category."""
+    et_id = request.args.get('et_id', type=int)
+    staff_cat_id = request.args.get('staff_cat_id', type=int)
+    if not staff_cat_id:
+        return jsonify({'success': True, 'found': False})
+
+    row = None
+    if et_id:
+        row = db.session.execute(
+            text("""
+                SELECT TOP 1 Remuneration, Amount, FromDate, ToDate
+                FROM PA_Cat_Remuneration_Configuration
+                WHERE Fk_ETID = :et_id AND Pk_StaffCatID = :cat_id
+                ORDER BY Pk_Id DESC
+            """),
+            {'et_id': et_id, 'cat_id': staff_cat_id},
+        ).fetchone()
+    if not row:
+        row = db.session.execute(
+            text("""
+                SELECT TOP 1 Remuneration, Amount, FromDate, ToDate
+                FROM PA_Cat_Remuneration_Configuration
+                WHERE Pk_StaffCatID = :cat_id
+                ORDER BY Pk_Id DESC
+            """),
+            {'cat_id': staff_cat_id},
+        ).fetchone()
+
+    if not row:
+        return jsonify({'success': True, 'found': False})
+
+    rem_type = (row[0] or '').strip()
+    rate = float(row[1] or 0)
+    from_d = row[2].strftime('%d/%m/%Y') if row[2] else ''
+    to_d = row[3].strftime('%d/%m/%Y') if row[3] else ''
+    return jsonify({
+        'success': True,
+        'found': True,
+        'remuneration_type': rem_type,
+        'rate': rate,
+        'from_date': from_d,
+        'to_date': to_d,
+    })
+
+
+@invigilator_bp.route('/api/external-staff', methods=['GET'])
+def api_external_staff():
+    """Searchable External School / College Staff list for an Entrance Test with current duty badges."""
+    et_id = request.args.get('et_id', type=int)
+    department = (request.args.get('department') or '').strip()
+    q = (request.args.get('q') or '').strip()
+    limit = max(1, min(request.args.get('limit', 150, type=int) or 150, 500))
+
+    if not et_id:
+        return jsonify({'success': True, 'count': 0, 'departments': [], 'staff': []})
+
+    dept_rows = db.session.query(PA_ExternalStaff_Trn.department).filter(
+        PA_ExternalStaff_Trn.fk_et_id == et_id,
+        PA_ExternalStaff_Trn.department != None,
+        PA_ExternalStaff_Trn.department != '',
+    ).distinct().order_by(PA_ExternalStaff_Trn.department.asc()).all()
+    departments = [d[0] for d in dept_rows if d[0]]
+
+    query = PA_ExternalStaff_Trn.query.filter_by(fk_et_id=et_id)
+    if department:
+        query = query.filter(PA_ExternalStaff_Trn.department == department)
+    if q:
+        pat = f"%{q}%"
+        query = query.filter(
+            db.or_(
+                PA_ExternalStaff_Trn.name.like(pat),
+                PA_ExternalStaff_Trn.designation.like(pat),
+                PA_ExternalStaff_Trn.department.like(pat),
+                PA_ExternalStaff_Trn.contact_no.like(pat),
+            )
+        )
+    rows = query.order_by(PA_ExternalStaff_Trn.department.asc(), PA_ExternalStaff_Trn.name.asc()).limit(limit).all()
+
+    assigned_map = {}
+    try:
+        as_rows = db.session.execute(
+            text("""
+                SELECT t.FK_ExStaffId, c.Name AS center_name, sc.Description AS cat_name
+                FROM PA_StaffDuties_Trn t
+                LEFT JOIN PA_Exam_Center_Mst c ON t.fk_examCenterId = c.pk_examCenterId
+                LEFT JOIN StaffCategory_Mst sc ON t.Fk_StaffCatID = sc.Pk_StaffCatID
+                WHERE t.Fk_ETID = :et_id AND t.FK_ExStaffId IS NOT NULL
+            """),
+            {'et_id': et_id},
+        ).fetchall()
+        for ar in as_rows:
+            assigned_map[int(ar[0])] = f"{ar[2] or 'Assigned'} @ {ar[1] or ''}".strip(' @')
+    except Exception:
+        pass
+
+    staff_list = [{
+        'id': r.id,
+        'name': (r.name or '').strip(),
+        'department': (r.department or '').strip(),
+        'designation': (r.designation or '').strip(),
+        'contact_no': (r.contact_no or '').strip(),
+        'assigned_info': assigned_map.get(r.id, ''),
+    } for r in rows]
+
+    return jsonify({'success': True, 'count': len(staff_list), 'departments': departments, 'staff': staff_list})
+
+
+@invigilator_bp.route('/api/external-staff/quick-add', methods=['POST'])
+def api_external_staff_quick_add():
+    """Quickly add an external school Principal/staff member directly from Duty Allocation or Duty Letters."""
+    data = request.get_json(silent=True) or request.form
+    et_id = int(data.get('et_id')) if str(data.get('et_id') or '').isdigit() else None
+    name = _clean_import_text(data.get('name'), 250)
+    department = _clean_import_text(data.get('department'), 250)
+    designation = _clean_import_text(data.get('designation'), 250)
+    contact_no = _clean_import_phone(data.get('contact_no'))
+
+    if not et_id or not name or not department:
+        return jsonify({'success': False, 'error': 'Entrance Test, Staff Name, and School/Department are required.'}), 400
+    if not PA_ET_Master.query.get(et_id):
+        return jsonify({'success': False, 'error': 'Invalid Entrance Test selected.'}), 400
+
+    existing = PA_ExternalStaff_Trn.query.filter(
+        PA_ExternalStaff_Trn.fk_et_id == et_id,
+        db.func.lower(PA_ExternalStaff_Trn.name) == name.lower(),
+        db.func.lower(PA_ExternalStaff_Trn.department) == department.lower(),
+    ).first()
+    if existing:
+        return jsonify({
+            'success': True,
+            'created': False,
+            'message': 'Existing external staff record found and selected.',
+            'staff': {
+                'id': existing.id,
+                'name': existing.name,
+                'department': existing.department,
+                'designation': existing.designation or '',
+                'contact_no': existing.contact_no or '',
+            },
+        })
+
+    try:
+        max_id = db.session.query(db.func.max(PA_ExternalStaff_Trn.id)).scalar() or 0
+        rec = PA_ExternalStaff_Trn(
+            id=max_id + 1,
+            fk_et_id=et_id,
+            name=name,
+            department=department,
+            designation=designation,
+            contact_no=contact_no,
+        )
+        db.session.add(rec)
+        db.session.commit()
+        return jsonify({
+            'success': True,
+            'created': True,
+            'message': 'External staff added and selected.',
+            'staff': {
+                'id': rec.id,
+                'name': rec.name,
+                'department': rec.department,
+                'designation': rec.designation or '',
+                'contact_no': rec.contact_no or '',
+            },
+        })
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
 
 @invigilator_bp.route('/exemption-et-duties', methods=['GET', 'POST'])
 def exemption_et_duties():
-    # To keep this focused and within context limits, we will implement a simplified version of the exemption logic.
-    # The live template seems to have a complex grid for selecting staff. 
-    # We will implement a standard manual entry form for exemptions to match the DB schema.
-    
     edit_id = request.args.get('edit_id', type=int)
     edit_exemption = PA_Exemption_Mst.query.get(edit_id) if edit_id else None
-    
+    erp_masters = get_erp_filter_masters()
+
     if request.method == 'POST':
+        post_action = request.form.get('action', 'manual')
         try:
+            session_id = request.form.get('session_id', type=int)
+            et_id = request.form.get('et_id', type=int)
+
+            if not session_id or not et_id:
+                flash('Please select Academic Session and Entrance Test first.', 'error')
+                return redirect(url_for('invigilator.exemption_et_duties'))
+            if not AcademicSession.query.get(session_id) or not PA_ET_Master.query.get(et_id):
+                flash('Invalid Academic Session or Entrance Test selected.', 'error')
+                return redirect(url_for('invigilator.exemption_et_duties'))
+
+            if post_action == 'bulk_exempt':
+                selected_payloads = request.form.getlist('erp_emp_payload')
+                if not selected_payloads:
+                    flash('Please select at least one HAU ERP employee to exempt.', 'error')
+                    return redirect(url_for('invigilator.exemption_et_duties', session_id=session_id, et_id=et_id))
+
+                existing_emp_ids = {
+                    str(r[0]).strip()
+                    for r in db.session.execute(
+                        text("SELECT Emp_Id FROM PA_Exemption_Detail WHERE FK_ETID = :et_id AND Emp_Id IS NOT NULL"),
+                        {'et_id': et_id}
+                    ).fetchall()
+                    if r[0]
+                }
+                mst = PA_Exemption_Mst.query.filter_by(fk_session_id=session_id, fk_et_id=et_id).first()
+                if not mst:
+                    max_mst_id = db.session.query(db.func.max(PA_Exemption_Mst.id)).scalar() or 0
+                    mst = PA_Exemption_Mst(id=max_mst_id + 1, fk_session_id=session_id, fk_et_id=et_id)
+                    db.session.add(mst)
+                    db.session.flush()
+
+                added = 0
+                skipped = 0
+                max_dtl_id = db.session.query(db.func.max(PA_Exemption_Detail.id)).scalar() or 0
+                for raw in selected_payloads:
+                    try:
+                        emp = json.loads(raw)
+                    except Exception:
+                        continue
+                    eid = str(emp.get('emp_id') or '').strip()
+                    if eid and eid in existing_emp_ids:
+                        skipped += 1
+                        continue
+                    max_dtl_id += 1
+                    db.session.add(PA_Exemption_Detail(
+                        id=max_dtl_id,
+                        fk_exemption_id=mst.id,
+                        emp_id=eid or None,
+                        staff_name=(emp.get('staff_name') or '')[:250],
+                        department=(emp.get('department') or '')[:250],
+                        designation=(emp.get('designation') or '')[:250],
+                        contact_no=(emp.get('contact_no') or '')[:15],
+                        fk_et_id=et_id,
+                    ))
+                    if eid:
+                        existing_emp_ids.add(eid)
+                    added += 1
+
+                db.session.commit()
+                msg = f"Exempted {added} employee(s) from Entrance Test duty."
+                if skipped:
+                    msg += f" ({skipped} already exempted, skipped.)"
+                flash(msg, 'success' if added else 'warning')
+                return redirect(url_for('invigilator.exemption_et_duties', session_id=session_id, et_id=et_id))
+
+            # Single / Manual entry or Edit
             exemp_mst_id = request.form.get('exemp_mst_id')
-            session_id = request.form.get('session_id')
-            et_id = request.form.get('et_id')
-            
-            # Details
-            emp_id = request.form.get('emp_id')
-            staff_name = request.form.get('staff_name')
-            department = request.form.get('department')
-            designation = request.form.get('designation')
-            contact_no = request.form.get('contact_no')
-            
-            if not session_id or not et_id or not staff_name:
-                flash('Please fill all mandatory fields.', 'error')
-                return redirect(url_for('invigilator.exemption_et_duties'))
-                
-            # Validate session and ET exist
-            if not AcademicSession.query.get(session_id):
-                flash('Invalid Academic Session selected.', 'error')
-                return redirect(url_for('invigilator.exemption_et_duties'))
-            if not PA_ET_Master.query.get(et_id):
-                flash('Invalid Entrance Test selected.', 'error')
-                return redirect(url_for('invigilator.exemption_et_duties'))
-                
+            emp_id = (request.form.get('emp_id') or '').strip()
+            staff_name = (request.form.get('staff_name') or '').strip()
+            department = (request.form.get('department') or '').strip()
+            designation = (request.form.get('designation') or '').strip()
+            contact_no = (request.form.get('contact_no') or '').strip()
+
+            if not staff_name:
+                flash('Staff Name is mandatory.', 'error')
+                return redirect(url_for('invigilator.exemption_et_duties', session_id=session_id, et_id=et_id))
+
             if exemp_mst_id:
                 mst = PA_Exemption_Mst.query.get(exemp_mst_id)
-                mst.fk_session_id = session_id
-                mst.fk_et_id = et_id
-                
-                # Assume 1 detail per mst for this simple implementation
-                if mst.details:
-                    dtl = mst.details[0]
-                    dtl.emp_id = emp_id
-                    dtl.staff_name = staff_name
-                    dtl.department = department
-                    dtl.designation = designation
-                    dtl.contact_no = contact_no
-                    dtl.fk_et_id = et_id
-                flash('Exemption updated successfully!', 'success')
+                if mst:
+                    mst.fk_session_id = session_id
+                    mst.fk_et_id = et_id
+                    if mst.details:
+                        dtl = mst.details[0]
+                        dtl.emp_id = emp_id
+                        dtl.staff_name = staff_name
+                        dtl.department = department
+                        dtl.designation = designation
+                        dtl.contact_no = contact_no
+                        dtl.fk_et_id = et_id
+                    flash('Exemption updated successfully!', 'success')
             else:
-                max_mst_id = db.session.query(db.func.max(PA_Exemption_Mst.id)).scalar() or 0
-                new_mst = PA_Exemption_Mst(id=max_mst_id + 1, fk_session_id=session_id, fk_et_id=et_id)
-                db.session.add(new_mst)
-                db.session.flush()
-                
+                mst = PA_Exemption_Mst.query.filter_by(fk_session_id=session_id, fk_et_id=et_id).first()
+                if not mst:
+                    max_mst_id = db.session.query(db.func.max(PA_Exemption_Mst.id)).scalar() or 0
+                    mst = PA_Exemption_Mst(id=max_mst_id + 1, fk_session_id=session_id, fk_et_id=et_id)
+                    db.session.add(mst)
+                    db.session.flush()
                 max_dtl_id = db.session.query(db.func.max(PA_Exemption_Detail.id)).scalar() or 0
-                new_dtl = PA_Exemption_Detail(
+                db.session.add(PA_Exemption_Detail(
                     id=max_dtl_id + 1,
-                    fk_exemption_id=new_mst.id,
-                    emp_id=emp_id,
+                    fk_exemption_id=mst.id,
+                    emp_id=emp_id or None,
                     staff_name=staff_name,
                     department=department,
                     designation=designation,
                     contact_no=contact_no,
                     fk_et_id=et_id
-                )
-                db.session.add(new_dtl)
+                ))
                 flash('Exemption saved successfully!', 'success')
-                
+
             db.session.commit()
-            return redirect(url_for('invigilator.exemption_et_duties'))
-            
+            return redirect(url_for('invigilator.exemption_et_duties', session_id=session_id, et_id=et_id))
+
         except Exception as e:
             db.session.rollback()
             flash(f'An error occurred: {str(e)}', 'error')
 
+    selected_session_id = request.args.get('session_id', type=int) or (edit_exemption.fk_session_id if edit_exemption else None)
+    selected_et_id = request.args.get('et_id', type=int) or (edit_exemption.fk_et_id if edit_exemption else None)
     sessions = AcademicSession.query.order_by(AcademicSession.session_name.desc()).all()
     ets = PA_ET_Master.query.order_by(PA_ET_Master.dated.desc()).all()
-    
+
     page = request.args.get('page', 1, type=int)
-    pagination = PA_Exemption_Mst.query.order_by(PA_Exemption_Mst.id.desc()).paginate(page=page, per_page=10, error_out=False)
-    exemptions = pagination.items
+    dtl_q = PA_Exemption_Detail.query.options(
+        joinedload(PA_Exemption_Detail.exemption).joinedload(PA_Exemption_Mst.et_master)
+    )
+    if selected_et_id:
+        dtl_q = dtl_q.filter_by(fk_et_id=selected_et_id)
+    pagination = dtl_q.order_by(PA_Exemption_Detail.id.desc()).paginate(page=page, per_page=15, error_out=False)
+    exemption_details = pagination.items
 
     return render_template('invigilator/exemption_et_duties.html',
                            sessions=sessions,
                            ets=ets,
-                           exemptions=exemptions,
+                           exemption_details=exemption_details,
                            edit_exemption=edit_exemption,
-                           pagination=pagination)
+                           pagination=pagination,
+                           erp_masters=erp_masters,
+                           selected_session_id=selected_session_id,
+                           selected_et_id=selected_et_id)
 
 @invigilator_bp.route('/delete-exemption/<int:id>')
 def delete_exemption(id):
     try:
-        exemp = PA_Exemption_Mst.query.get_or_404(id)
-        db.session.delete(exemp)
+        dtl = PA_Exemption_Detail.query.get(id)
+        if dtl:
+            db.session.delete(dtl)
+        else:
+            exemp = PA_Exemption_Mst.query.get_or_404(id)
+            db.session.delete(exemp)
         db.session.commit()
         flash('Exemption deleted successfully.', 'success')
     except Exception as e:
@@ -764,20 +1356,18 @@ def staff_duties_master():
             pass
 
     
-    # Internal Employee Search
-    search_emp_code = request.args.get('search_emp_code')
-    search_emp_name = request.args.get('search_emp_name')
+    # Internal Employee Search directly from HAU ERP (`SAL_Employee_Mst`)
+    erp_masters = get_erp_filter_masters()
+    search_emp_code = request.args.get('search_emp_code', '').strip()
+    search_emp_name = request.args.get('search_emp_name', '').strip()
     employees = []
     if search_emp_code or search_emp_name:
-        emp_query = UM_Users_Mst.query
-        if search_emp_code:
-            emp_query = emp_query.filter(
-                (UM_Users_Mst.fk_empId.like(f'%{search_emp_code}%')) | 
-                (UM_Users_Mst.loginname.like(f'%{search_emp_code}%'))
-            )
-        if search_emp_name:
-            emp_query = emp_query.filter(UM_Users_Mst.name.like(f'%{search_emp_name}%'))
-        employees = emp_query.limit(20).all()
+        employees = search_erp_employees(
+            {'emp_code': search_emp_code, 'emp_name': search_emp_name},
+            et_id=search_et_id,
+            exclude_exempted=False,
+            limit=50,
+        )
 
     if request.method == 'POST':
         if request.form.get('action') == 'save':
@@ -791,12 +1381,13 @@ def staff_duties_master():
                 staff_cat_id = request.form.get('staff_cat_id')
                 staff_mode = request.form.get('staff_mode')
                 
-                emp_id = request.form.get('emp_id')
+                emp_id = (request.form.get('emp_id') or '').strip()
+                emp_code = (request.form.get('emp_code') or '').strip()
                 ex_staff_id = request.form.get('ex_staff_id')
-                staff_name = request.form.get('staff_name')
-                designation = request.form.get('designation')
-                department = request.form.get('department')
-                contact_no = request.form.get('contact_no')
+                staff_name = (request.form.get('staff_name') or '').strip()
+                designation = (request.form.get('designation') or '').strip()
+                department = (request.form.get('department') or '').strip()
+                contact_no = (request.form.get('contact_no') or '').strip()
                 
                 rem_type = request.form.get('rem_type')
                 rate = request.form.get('rate', type=float) or 0
@@ -807,6 +1398,16 @@ def staff_duties_master():
                 if not session_id or not et_id or not staff_name or not exam_center_id:
                     flash('Please fill all mandatory fields.', 'error')
                 else:
+                    # Block allocating an exempted internal employee for this ET
+                    if staff_mode == '0' and emp_id:
+                        is_ex = db.session.execute(
+                            text("SELECT TOP 1 1 FROM PA_Exemption_Detail WHERE FK_ETID = :et_id AND Emp_Id = :eid"),
+                            {'et_id': int(et_id), 'eid': emp_id},
+                        ).fetchone()
+                        if is_ex:
+                            flash(f'{staff_name} ({emp_code or emp_id}) is EXEMPTED from this Entrance Test duty and cannot be assigned.', 'error')
+                            return redirect(url_for('invigilator.staff_duties_master', edit_et_id=et_id))
+
                     mst = PA_StaffDuties_Mst.query.filter_by(fk_session_id=session_id, fk_et_id=et_id).first()
                     if not mst:
                         max_mst_id = db.session.query(db.func.max(PA_StaffDuties_Mst.id)).scalar() or 0
@@ -820,10 +1421,12 @@ def staff_duties_master():
                         dtl.department = department
                         dtl.designation = designation
                         dtl.contact_no = contact_no
+                        dtl.staff_type_desc = 'Internal' if staff_mode == '0' else 'External'
                         dtl.fk_exam_center_id = exam_center_id
                         dtl.fk_staff_type_id = staff_type_id if staff_type_id else None
                         dtl.fk_staff_cat_id = staff_cat_id if staff_cat_id else None
                         dtl.emp_id = emp_id if staff_mode == '0' else None
+                        dtl.emp_code = emp_code if staff_mode == '0' else None
                         dtl.fk_ex_staff_id = ex_staff_id if staff_mode == '1' else None
                         dtl.remuneration_type = rem_type
                         dtl.rate = rate
@@ -842,11 +1445,13 @@ def staff_duties_master():
                             department=department,
                             designation=designation,
                             contact_no=contact_no,
+                            staff_type_desc='Internal' if staff_mode == '0' else 'External',
                             fk_exam_center_id=exam_center_id,
                             fk_staff_type_id=staff_type_id if staff_type_id else None,
                             fk_staff_cat_id=staff_cat_id if staff_cat_id else None,
                             fk_et_id=et_id,
                             emp_id=emp_id if staff_mode == '0' else None,
+                            emp_code=emp_code if staff_mode == '0' else None,
                             fk_ex_staff_id=ex_staff_id if staff_mode == '1' else None,
                             remuneration_type=rem_type,
                             rate=rate,
@@ -926,8 +1531,15 @@ def staff_duties_master():
     categories = StaffCategory_Mst.query.order_by(StaffCategory_Mst.description.asc()).all()
 
     external_staff_list = []
+    external_departments = []
     if search_et_id:
-        external_staff_list = PA_ExternalStaff_Trn.query.filter_by(fk_et_id=search_et_id).order_by(PA_ExternalStaff_Trn.name).all()
+        external_staff_list = PA_ExternalStaff_Trn.query.filter_by(fk_et_id=search_et_id).order_by(PA_ExternalStaff_Trn.name).limit(200).all()
+        ext_dept_rows = db.session.query(PA_ExternalStaff_Trn.department).filter(
+            PA_ExternalStaff_Trn.fk_et_id == search_et_id,
+            PA_ExternalStaff_Trn.department != None,
+            PA_ExternalStaff_Trn.department != '',
+        ).distinct().order_by(PA_ExternalStaff_Trn.department.asc()).all()
+        external_departments = [d[0] for d in ext_dept_rows if d[0]]
 
     rooms_data = []
     selected_rooms = []
@@ -998,7 +1610,9 @@ def staff_duties_master():
                            edit_from_date=edit_from_date,
                            edit_to_date=edit_to_date,
                            employees=employees,
+                           erp_masters=erp_masters,
                            external_staff_list=external_staff_list,
+                           external_departments=external_departments,
                            departments=departments,
                            grid_filter_center=grid_filter_center,
                            grid_filter_dept=grid_filter_dept,
@@ -1007,84 +1621,107 @@ def staff_duties_master():
 
 @invigilator_bp.route('/delete-duty/<int:id>')
 def delete_duty(id):
+    from app.models import PA_StaffDuties_Room_Details
+    et_id = request.args.get('search_et_id', type=int)
+    session_id = request.args.get('search_session_id', type=int)
     try:
-        duty = PA_StaffDuties_Mst.query.get_or_404(id)
-        db.session.delete(duty)
+        dtl = PA_StaffDuties_Trn.query.get_or_404(id)
+        et_id = et_id or dtl.fk_et_id
+        PA_StaffDuties_Room_Details.query.filter_by(fk_trn_id=dtl.id).delete()
+        try:
+            db.session.execute(text("DELETE FROM PA_Portal_DutyLetter_Dispatch WHERE Fk_TrnID = :tid"), {'tid': dtl.id})
+        except Exception:
+            pass
+        db.session.delete(dtl)
         db.session.commit()
-        flash('Duty deleted successfully.', 'success')
+        flash('Staff duty assignment deleted successfully.', 'success')
     except Exception as e:
         db.session.rollback()
-        flash('Cannot delete this duty.', 'error')
-    return redirect(url_for('invigilator.staff_duties_master'))
+        flash(f'Cannot delete this assignment: {e}', 'error')
+    return redirect(url_for('invigilator.staff_duties_master', edit_et_id=et_id, search_session_id=session_id))
 
 @invigilator_bp.route('/swap-duties', methods=['GET', 'POST'])
 def swap_duties():
-    # A simplified version of swapping duties: user selects two duties from a list and swaps them.
-    # We will pass the sessions and ETs, then filter duties.
-    
+    search_session_id = request.values.get('search_session_id', type=int)
+    search_et_id = request.values.get('search_et_id', type=int)
+
     if request.method == 'POST':
         try:
-            duty1_id = request.form.get('duty1_id')
-            duty2_id = request.form.get('duty2_id')
-            
+            duty1_id = request.form.get('duty1_id', type=int)
+            duty2_id = request.form.get('duty2_id', type=int)
+
             if not duty1_id or not duty2_id:
                 flash('Please select two duties to swap.', 'error')
-                return redirect(url_for('invigilator.swap_duties'))
-                
+                return redirect(url_for('invigilator.swap_duties', search_session_id=search_session_id, search_et_id=search_et_id))
+
             if duty1_id == duty2_id:
                 flash('Cannot swap a duty with itself.', 'error')
-                return redirect(url_for('invigilator.swap_duties'))
-                
+                return redirect(url_for('invigilator.swap_duties', search_session_id=search_session_id, search_et_id=search_et_id))
+
             dtl1 = PA_StaffDuties_Trn.query.get(duty1_id)
             dtl2 = PA_StaffDuties_Trn.query.get(duty2_id)
-            
+
             if not dtl1 or not dtl2:
                 flash('One or both selected duties do not exist or are invalid.', 'error')
-                return redirect(url_for('invigilator.swap_duties'))
-                
-            # Swap logic (swap staff assignment or swap center/role)
-            # We'll swap the staff details (name, contact) between the two assigned positions (center, category, etc.)
-            
-            temp_name = dtl1.staff_name
-            temp_contact = dtl1.contact_no
-            temp_designation = dtl1.designation
-            
-            dtl1.staff_name = dtl2.staff_name
-            dtl1.contact_no = dtl2.contact_no
-            dtl1.designation = dtl2.designation
-            
-            dtl2.staff_name = temp_name
-            dtl2.contact_no = temp_contact
-            dtl2.designation = temp_designation
-            
+                return redirect(url_for('invigilator.swap_duties', search_session_id=search_session_id, search_et_id=search_et_id))
+
+            # Swap ALL staff identity fields cleanly so Portal Dispatch & reports remain accurate
+            for attr in ('staff_name', 'department', 'designation', 'contact_no', 'emp_id', 'emp_code', 'fk_ex_staff_id', 'staff_type_desc'):
+                v1, v2 = getattr(dtl1, attr), getattr(dtl2, attr)
+                setattr(dtl1, attr, v2)
+                setattr(dtl2, attr, v1)
+
             db.session.commit()
             flash('Duties swapped successfully!', 'success')
-            return redirect(url_for('invigilator.swap_duties'))
-            
+            return redirect(url_for('invigilator.swap_duties', search_session_id=search_session_id, search_et_id=search_et_id or dtl1.fk_et_id))
+
         except Exception as e:
             db.session.rollback()
             flash(f'An error occurred: {str(e)}', 'error')
 
-    # GET
     sessions = AcademicSession.query.order_by(AcademicSession.session_name.desc()).all()
     ets = PA_ET_Master.query.order_by(PA_ET_Master.dated.desc()).all()
-    
-    search_et_id = request.args.get('search_et_id', type=int)
-    
-    query = PA_StaffDuties_Trn.query
+
+    filter_center = request.args.get('filter_center', type=int)
+    filter_dept = (request.args.get('filter_dept') or '').strip()
+    filter_name = (request.args.get('filter_name') or '').strip()
+
+    query = PA_StaffDuties_Trn.query.options(
+        joinedload(PA_StaffDuties_Trn.exam_center),
+        joinedload(PA_StaffDuties_Trn.category),
+        joinedload(PA_StaffDuties_Trn.staff_type),
+    )
     if search_et_id:
-        query = query.filter_by(fk_et_id=search_et_id)
-        
+        query = query.filter(PA_StaffDuties_Trn.fk_et_id == search_et_id)
+    if filter_center:
+        query = query.filter(PA_StaffDuties_Trn.fk_exam_center_id == filter_center)
+    if filter_dept:
+        query = query.filter(PA_StaffDuties_Trn.department == filter_dept)
+    if filter_name:
+        query = query.filter(PA_StaffDuties_Trn.staff_name.like(f'%{filter_name}%'))
+
+    centers = PA_Exam_Center_Mst.query.filter_by(fk_et_id=search_et_id).order_by(PA_Exam_Center_Mst.name.asc()).all() if search_et_id else []
+    dept_rows = db.session.query(PA_StaffDuties_Trn.department).filter(
+        PA_StaffDuties_Trn.department != None,
+        PA_StaffDuties_Trn.fk_et_id == search_et_id if search_et_id else True
+    ).distinct().order_by(PA_StaffDuties_Trn.department.asc()).all()
+    departments = [d[0] for d in dept_rows if d[0]]
+
     page = request.args.get('page', 1, type=int)
-    # We load all for swap dropdowns, pagination just for view
-    all_duties = query.order_by(PA_StaffDuties_Trn.staff_name.asc()).all()
-    pagination = query.order_by(PA_StaffDuties_Trn.staff_name.asc()).paginate(page=page, per_page=10, error_out=False)
+    all_duties = query.order_by(PA_StaffDuties_Trn.staff_name.asc()).limit(500).all() if search_et_id else []
+    pagination = query.order_by(PA_StaffDuties_Trn.staff_name.asc()).paginate(page=page, per_page=15, error_out=False)
     duties_list = pagination.items
 
     return render_template('invigilator/swap_duties.html',
                            sessions=sessions,
                            ets=ets,
+                           centers=centers,
+                           departments=departments,
+                           search_session_id=search_session_id,
                            search_et_id=search_et_id,
+                           filter_center=filter_center,
+                           filter_dept=filter_dept,
+                           filter_name=filter_name,
                            all_duties=all_duties,
                            duties_list=duties_list,
                            pagination=pagination)
@@ -1162,26 +1799,265 @@ def duty_letters():
         selected_category = request.form.get('category_id', type=int)
         return redirect(url_for('invigilator.duty_letters', session_id=selected_session, et_id=selected_et, staff_type_id=selected_staff_type, category_id=selected_category))
         
+    dispatch_map = {}
+    centers = []
+    erp_masters = get_erp_filter_masters()
     if selected_et:
-        query = PA_StaffDuties_Trn.query.filter_by(fk_et_id=selected_et)
+        query = PA_StaffDuties_Trn.query.options(
+            joinedload(PA_StaffDuties_Trn.category),
+            joinedload(PA_StaffDuties_Trn.exam_center)
+        ).filter_by(fk_et_id=selected_et)
         if selected_staff_type:
-            # We don't have a direct staff_type_id in Trn, but we can filter via category or just assume it's roughly mapped
             query = query.join(StaffCategory_Mst).filter(StaffCategory_Mst.fk_staff_type_id == selected_staff_type)
         if selected_category:
             query = query.filter(PA_StaffDuties_Trn.fk_staff_cat_id == selected_category)
-            
+
         letter_data = query.order_by(PA_StaffDuties_Trn.staff_name.asc()).all()
+        dispatch_map = get_dispatch_status_map(selected_et)
+        centers = PA_Exam_Center_Mst.query.filter_by(fk_et_id=selected_et).order_by(
+            db.case((PA_Exam_Center_Mst.order_by == None, 1), else_=0),
+            PA_Exam_Center_Mst.order_by.asc(),
+            PA_Exam_Center_Mst.name.asc(),
+        ).all()
 
     return render_template('invigilator/duty_letters.html',
                            sessions=sessions,
                            ets=ets,
                            staff_types=staff_types,
                            categories=categories,
+                           centers=centers,
+                           erp_masters=erp_masters,
                            selected_session=selected_session,
                            selected_et=selected_et,
                            selected_staff_type=selected_staff_type,
                            selected_category=selected_category,
-                           letter_data=letter_data)
+                           letter_data=letter_data,
+                           dispatch_map=dispatch_map)
+
+
+@invigilator_bp.route('/duty-letters/quick-assign', methods=['POST'])
+def quick_assign_duty_from_letters():
+    """Assign an Internal HAU ERP or External School Staff member to an Exam Role right from Duty Letters."""
+    from app.models import PA_StaffDuties_Room_Details
+
+    session_id = request.form.get('session_id', type=int)
+    et_id = request.form.get('et_id', type=int)
+    staff_type_id = request.form.get('staff_type_id', type=int)
+    staff_cat_id = request.form.get('staff_cat_id', type=int)
+    exam_center_id = request.form.get('exam_center_id', type=int)
+    staff_mode = request.form.get('staff_mode', '0')
+    emp_id = (request.form.get('emp_id') or '').strip()
+    emp_code = (request.form.get('emp_code') or '').strip()
+    ex_staff_id = request.form.get('ex_staff_id', type=int)
+    staff_name = (request.form.get('staff_name') or '').strip()
+    designation = (request.form.get('designation') or '').strip()
+    department = (request.form.get('department') or '').strip()
+    contact_no = (request.form.get('contact_no') or '').strip()
+    from_date = (request.form.get('from_date') or '').strip()
+    to_date = (request.form.get('to_date') or '').strip()
+    rem_type = (request.form.get('rem_type') or '').strip()
+    rate = request.form.get('rate', type=float) or 0.0
+    amount = request.form.get('amount', type=float) or 0.0
+    room_ids = request.form.getlist('room_ids')
+    send_to_portal = request.form.get('send_to_portal') == '1'
+    letter_no = (request.form.get('letter_no') or 'No. COE/ET-1/2025/475-1475').strip()
+
+    ret_session = request.form.get('ret_session_id', type=int) or session_id
+    ret_et = request.form.get('ret_et_id', type=int) or et_id
+    ret_st = request.form.get('ret_staff_type_id', type=int)
+    ret_cat = request.form.get('ret_category_id', type=int)
+
+    if not et_id or not staff_cat_id or not exam_center_id or not staff_name:
+        flash('Please select Entrance Test, Role in Exam, Exam Center, and an Employee.', 'error')
+        return redirect(url_for('invigilator.duty_letters', session_id=ret_session, et_id=ret_et, staff_type_id=ret_st, category_id=ret_cat))
+
+    et_obj = PA_ET_Master.query.get(et_id)
+    if not et_obj:
+        flash('Selected Entrance Test not found.', 'error')
+        return redirect(url_for('invigilator.duty_letters'))
+    if not session_id:
+        session_id = et_obj.fk_session_id
+
+    if not staff_type_id:
+        cat_obj = StaffCategory_Mst.query.get(staff_cat_id)
+        if cat_obj:
+            staff_type_id = cat_obj.fk_staff_type_id
+
+    if staff_mode == '0' and emp_id:
+        is_ex = db.session.execute(
+            text("SELECT TOP 1 1 FROM PA_Exemption_Detail WHERE FK_ETID = :et_id AND Emp_Id = :eid"),
+            {'et_id': et_id, 'eid': emp_id},
+        ).fetchone()
+        if is_ex:
+            flash(f'{staff_name} ({emp_code or emp_id}) is EXEMPTED from this Entrance Test duty and cannot be assigned.', 'error')
+            return redirect(url_for('invigilator.duty_letters', session_id=ret_session, et_id=ret_et, staff_type_id=ret_st, category_id=ret_cat))
+
+    # Normalize dd/mm/yyyy to dd/Mon/yyyy matching live PA_StaffDuties_Trn format if entered as dd/mm/yyyy
+    def _fmt_db_date(dstr):
+        for fmt in ('%d/%m/%Y', '%Y-%m-%d', '%d-%m-%Y', '%d/%b/%Y'):
+            try:
+                return datetime.strptime(dstr, fmt).strftime('%d/%b/%Y')
+            except ValueError:
+                continue
+        return dstr
+
+    from_db = _fmt_db_date(from_date) if from_date else (et_obj.dated.strftime('%d/%b/%Y') if et_obj.dated else '')
+    to_db = _fmt_db_date(to_date) if to_date else from_db
+
+    # Auto-calculate amount if not provided
+    if amount <= 0 and rate > 0:
+        days = 1
+        try:
+            d1 = datetime.strptime(from_db, '%d/%b/%Y')
+            d2 = datetime.strptime(to_db, '%d/%b/%Y')
+            if d2 >= d1:
+                days = (d2 - d1).days + 1
+        except Exception:
+            days = 1
+        amount = rate * days if 'day' in rem_type.lower() else rate
+
+    try:
+        mst = PA_StaffDuties_Mst.query.filter_by(fk_session_id=session_id, fk_et_id=et_id).first()
+        if not mst:
+            max_mst_id = db.session.query(db.func.max(PA_StaffDuties_Mst.id)).scalar() or 0
+            mst = PA_StaffDuties_Mst(id=max_mst_id + 1, fk_session_id=session_id, fk_et_id=et_id)
+            db.session.add(mst)
+            db.session.flush()
+
+        max_dtl_id = db.session.query(db.func.max(PA_StaffDuties_Trn.id)).scalar() or 0
+        dtl = PA_StaffDuties_Trn(
+            id=max_dtl_id + 1,
+            fk_staff_id=mst.id,
+            staff_name=staff_name[:250],
+            department=department[:250],
+            designation=designation[:250],
+            contact_no=contact_no[:50],
+            staff_type_desc='Internal' if staff_mode == '0' else 'External',
+            fk_exam_center_id=exam_center_id,
+            fk_staff_type_id=staff_type_id,
+            fk_staff_cat_id=staff_cat_id,
+            fk_et_id=et_id,
+            emp_id=emp_id if staff_mode == '0' else None,
+            emp_code=emp_code if staff_mode == '0' else None,
+            fk_ex_staff_id=ex_staff_id if staff_mode == '1' else None,
+            remuneration_type=rem_type[:50],
+            rate=rate,
+            from_date=from_db,
+            to_date=to_db,
+            amount=amount,
+        )
+        db.session.add(dtl)
+        db.session.flush()
+
+        room_names = []
+        for rid in room_ids:
+            rm = PA_Exam_Center_Trn.query.get(rid)
+            if rm:
+                room_names.append(rm.room_no)
+                max_rd_id = db.session.query(db.func.max(PA_StaffDuties_Room_Details.id)).scalar() or 0
+                db.session.add(PA_StaffDuties_Room_Details(
+                    id=max_rd_id + 1,
+                    fk_room_id=rm.id,
+                    room_no=rm.room_no,
+                    fk_et_id=et_id,
+                    fk_staff_id_mst=mst.id,
+                    fk_trn_id=dtl.id,
+                    emp_id=dtl.emp_id,
+                    fk_ex_staff_id=dtl.fk_ex_staff_id,
+                ))
+        dtl.room_no = ", ".join(room_names)
+        db.session.commit()
+
+        cat_label = dtl.category.description if dtl.category else 'Selected Role'
+        if staff_mode == '0' and send_to_portal and dtl.emp_id:
+            sent_cnt, _ = dispatch_duty_letters_to_portal(
+                et_obj, [dtl],
+                sent_by=session.get('username') or session.get('user_id') or 'admin',
+                letter_no=letter_no,
+            )
+            flash(f'Assigned {staff_name} as {cat_label} and sent Duty Letter to HAU ERP Employee Portal!', 'success')
+        elif staff_mode == '1':
+            flash(f'Assigned External Staff {staff_name} ({department}) as {cat_label}. Use PRINT (PDF) to print/hand over their Duty Letter.', 'success')
+        else:
+            flash(f'Assigned {staff_name} as {cat_label} successfully!', 'success')
+    except Exception as e:
+        db.session.rollback()
+        flash(f'Error assigning duty: {str(e)}', 'error')
+
+    return redirect(url_for('invigilator.duty_letters',
+                            session_id=session_id,
+                            et_id=et_id,
+                            staff_type_id=ret_st,
+                            category_id=ret_cat))
+
+
+@invigilator_bp.route('/duty-letters/send-to-portal', methods=['POST'])
+def send_duty_letters_to_portal():
+    """Publish Invigilator Duty Letters directly to HAU ERP Employee Portals."""
+    selected_session = request.form.get('session_id', type=int)
+    selected_et = request.form.get('et_id', type=int)
+    selected_staff_type = request.form.get('staff_type_id', type=int)
+    selected_category = request.form.get('category_id', type=int)
+    dispatch_mode = request.form.get('dispatch_mode', 'selected')
+    letter_no = (request.form.get('letter_no') or 'No. COE/ET-1/2025/475-1475').strip()
+
+    if not selected_et:
+        flash('Please select an Entrance Test first.', 'error')
+        return redirect(url_for('invigilator.duty_letters'))
+
+    et = PA_ET_Master.query.get(selected_et)
+    if not et:
+        flash('Selected Entrance Test not found.', 'error')
+        return redirect(url_for('invigilator.duty_letters'))
+
+    attachment_file = None
+    f = request.files.get('instruction_file')
+    if f and f.filename:
+        safe_name, upload_err = validate_upload_file(f, ALLOWED_DOC_EXTENSIONS)
+        if upload_err:
+            flash(upload_err, 'error')
+            return redirect(url_for('invigilator.duty_letters', session_id=selected_session, et_id=selected_et, staff_type_id=selected_staff_type, category_id=selected_category))
+        att_dir = os.path.join(current_app.root_path, 'static', 'uploads', 'duty_letters')
+        os.makedirs(att_dir, exist_ok=True)
+        attachment_file = f"ET{selected_et}_{datetime.now().strftime('%Y%m%d%H%M%S')}_{safe_name}"
+        f.save(os.path.join(att_dir, attachment_file))
+
+    query = PA_StaffDuties_Trn.query.options(
+        joinedload(PA_StaffDuties_Trn.category),
+        joinedload(PA_StaffDuties_Trn.exam_center)
+    ).filter_by(fk_et_id=selected_et)
+
+    if dispatch_mode == 'selected':
+        sel_ids = [int(x) for x in request.form.getlist('selected_duties') if str(x).isdigit()]
+        if not sel_ids:
+            flash('Please select at least one employee to send to their Employee Portal.', 'error')
+            return redirect(url_for('invigilator.duty_letters', session_id=selected_session, et_id=selected_et, staff_type_id=selected_staff_type, category_id=selected_category))
+        query = query.filter(PA_StaffDuties_Trn.id.in_(sel_ids))
+    else:
+        if selected_staff_type:
+            query = query.join(StaffCategory_Mst).filter(StaffCategory_Mst.fk_staff_type_id == selected_staff_type)
+        if selected_category:
+            query = query.filter(PA_StaffDuties_Trn.fk_staff_cat_id == selected_category)
+
+    duties = query.all()
+    try:
+        sent_cnt, skipped_ext = dispatch_duty_letters_to_portal(
+            et, duties,
+            sent_by=session.get('username') or session.get('user_id') or 'admin',
+            letter_no=letter_no,
+            attachment_file=attachment_file,
+        )
+        msg = f"Successfully sent {sent_cnt} Invigilator Duty Letter(s) to HAU ERP Employee Portals!"
+        if skipped_ext:
+            msg += f" ({skipped_ext} external staff skipped — no HAU ERP employee portal account.)"
+        flash(msg, 'success' if sent_cnt else 'warning')
+    except Exception as e:
+        db.session.rollback()
+        flash(f'Error sending duty letters to Employee Portals: {e}', 'error')
+
+    return redirect(url_for('invigilator.duty_letters',
+                            session_id=selected_session, et_id=selected_et,
+                            staff_type_id=selected_staff_type, category_id=selected_category))
 
 @invigilator_bp.route('/duty-letters/download-pdf')
 def download_duty_letters_pdf():
@@ -1194,7 +2070,10 @@ def download_duty_letters_pdf():
         return redirect(url_for('invigilator.duty_letters'))
 
     et = PA_ET_Master.query.get(selected_et)
-    query = PA_StaffDuties_Trn.query.filter_by(fk_et_id=selected_et)
+    query = PA_StaffDuties_Trn.query.options(
+        joinedload(PA_StaffDuties_Trn.category),
+        joinedload(PA_StaffDuties_Trn.exam_center)
+    ).filter_by(fk_et_id=selected_et)
     
     if selected_staff_type:
         query = query.join(StaffCategory_Mst).filter(StaffCategory_Mst.fk_staff_type_id == selected_staff_type)
@@ -1203,29 +2082,15 @@ def download_duty_letters_pdf():
         
     letter_data = query.order_by(PA_StaffDuties_Trn.staff_name.asc()).all()
 
-    import base64
+    import io
     import os
     from flask import current_app
     sign_path = os.path.join(current_app.root_path, 'static', 'images', 'pawan_kumar_sign.png')
-    sign_base64 = ''
-    try:
-        with open(sign_path, 'rb') as f:
-            sign_base64 = base64.b64encode(f.read()).decode('utf-8')
-    except Exception:
-        pass
-
-    context = {
-        'et': et,
-        'letter_data': letter_data,
-        'now': datetime.now(),
-        'sign_base64': sign_base64
-    }
-    
-    pdf = render_to_pdf('invigilator/pdf_duty_letter.html', context)
+    pdf = generate_duty_letters_pdf(et, letter_data, sign_path=sign_path, now=datetime.now())
     if pdf:
-        import io
-        return send_file(io.BytesIO(pdf), download_name=f'Duty_Letters_{et.description}.pdf', as_attachment=True)
-    return "Error generating PDF"
+        fname = safe_download_filename(f"Duty_Letters_{et.description if et else selected_et}.pdf", 'Duty_Letters.pdf')
+        return send_file(io.BytesIO(pdf), download_name=fname, as_attachment=True, mimetype='application/pdf')
+    return "Error generating PDF", 500
 
 @invigilator_bp.route('/duty-letters/download-selected', methods=['GET', 'POST'])
 def download_selected_duty_letters():
@@ -1241,32 +2106,21 @@ def download_selected_duty_letters():
         return redirect(url_for('invigilator.duty_letters'))
         
     et = PA_ET_Master.query.get(selected_et)
-    query = PA_StaffDuties_Trn.query.filter(PA_StaffDuties_Trn.id.in_(selected_duty_ids))
+    query = PA_StaffDuties_Trn.query.options(
+        joinedload(PA_StaffDuties_Trn.category),
+        joinedload(PA_StaffDuties_Trn.exam_center)
+    ).filter(PA_StaffDuties_Trn.id.in_(selected_duty_ids))
     letter_data = query.order_by(PA_StaffDuties_Trn.staff_name.asc()).all()
     
-    import base64
+    import io
     import os
     from flask import current_app
     sign_path = os.path.join(current_app.root_path, 'static', 'images', 'pawan_kumar_sign.png')
-    sign_base64 = ''
-    try:
-        with open(sign_path, 'rb') as f:
-            sign_base64 = base64.b64encode(f.read()).decode('utf-8')
-    except Exception:
-        pass
-
-    context = {
-        'et': et,
-        'letter_data': letter_data,
-        'now': datetime.now(),
-        'sign_base64': sign_base64
-    }
-    
-    pdf = render_to_pdf('invigilator/pdf_duty_letter.html', context)
+    pdf = generate_duty_letters_pdf(et, letter_data, sign_path=sign_path, now=datetime.now())
     if pdf:
-        import io
-        return send_file(io.BytesIO(pdf), download_name=f'Duty_Letters_{et.description}_Selected.pdf', as_attachment=True)
-    return "Error generating PDF"
+        fname = safe_download_filename(f"Duty_Letters_{et.description if et else selected_et}_Selected.pdf", 'Duty_Letters_Selected.pdf')
+        return send_file(io.BytesIO(pdf), download_name=fname, as_attachment=True, mimetype='application/pdf')
+    return "Error generating PDF", 500
 
 @invigilator_bp.route('/staff-duties-export/<int:et_id>')
 def export_staff_duties(et_id):
@@ -1275,15 +2129,21 @@ def export_staff_duties(et_id):
     from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
     
     et = PA_ET_Master.query.get_or_404(et_id)
-    duties = PA_StaffDuties_Trn.query.join(PA_StaffDuties_Mst).outerjoin(
+    duties = PA_StaffDuties_Trn.query.options(
+        joinedload(PA_StaffDuties_Trn.exam_center),
+        joinedload(PA_StaffDuties_Trn.category),
+        joinedload(PA_StaffDuties_Trn.staff_type),
+    ).join(PA_StaffDuties_Mst).outerjoin(
         PA_Exam_Center_Mst, PA_StaffDuties_Trn.fk_exam_center_id == PA_Exam_Center_Mst.id
     ).outerjoin(
         StaffCategory_Mst, PA_StaffDuties_Trn.fk_staff_cat_id == StaffCategory_Mst.id
     ).filter(
         PA_StaffDuties_Mst.fk_et_id == et_id
     ).order_by(
-        PA_Exam_Center_Mst.order_by.asc(), 
-        StaffCategory_Mst.category_order.asc(), 
+        db.case((PA_Exam_Center_Mst.order_by == None, 1), else_=0),
+        PA_Exam_Center_Mst.order_by.asc(),
+        db.case((StaffCategory_Mst.category_order == None, 1), else_=0),
+        StaffCategory_Mst.category_order.asc(),
         PA_StaffDuties_Trn.rate.desc(),
         PA_StaffDuties_Trn.id.asc()
     ).all()
@@ -1336,9 +2196,11 @@ def export_staff_duties(et_id):
         amount = f"{duty.amount:.2f}" if duty.amount else "0.00"
         
         row_data = [
-            index, session_name, et_name, staff_type_internal, staff_type_name,
-            staff_cat, et_date, center_name, room_no, staff_name,
-            dept, desig, contact, from_d, to_d, rem_type, amount
+            index, sanitize_excel_cell(session_name), sanitize_excel_cell(et_name), staff_type_internal,
+            sanitize_excel_cell(staff_type_name), sanitize_excel_cell(staff_cat), et_date,
+            sanitize_excel_cell(center_name), sanitize_excel_cell(room_no), sanitize_excel_cell(staff_name),
+            sanitize_excel_cell(dept), sanitize_excel_cell(desig), sanitize_excel_cell(contact),
+            sanitize_excel_cell(from_d), sanitize_excel_cell(to_d), sanitize_excel_cell(rem_type), amount
         ]
         
         for col_num, val in enumerate(row_data, 1):
@@ -1362,4 +2224,5 @@ def export_staff_duties(et_id):
     wb.save(out)
     out.seek(0)
     
-    return send_file(out, download_name=f"Staff_Duties_List_{et.description}.xlsx", as_attachment=True, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    fname = safe_download_filename(f"Staff_Duties_List_{et.description}.xlsx", "Staff_Duties_List.xlsx")
+    return send_file(out, download_name=fname, as_attachment=True, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

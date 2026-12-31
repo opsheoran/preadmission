@@ -1,4 +1,4 @@
-from flask import Blueprint, render_template, request, redirect, url_for, flash, send_from_directory, jsonify, session
+from flask import Blueprint, render_template, request, redirect, url_for, flash, send_from_directory, jsonify, session, current_app
 from app.models import (AnswerKeyExamType, AcademicSession, College, Degree, Board, Religion, StudentCategory, 
                         DegreeType, PreviousExam, PreviousExamStream, Attachment, 
                         UniversitySpecialization, CollegeSpecMap, CandidateQualification, 
@@ -7,25 +7,130 @@ from app.models import (AnswerKeyExamType, AcademicSession, College, Degree, Boa
                         CollegeCategory, City, CollegeType, Discipline, SMSCollegeDegreeMap, UnivDegreeSpecMap, PARegistrationMst, CandidateEducationTrn, CandidateDocument, PAFamilyAdditionalInfo)
 from werkzeug.security import generate_password_hash, check_password_hash
 from app.json_store import load_records, save_records, next_id
+from app.security import (
+    ALLOWED_DOC_EXTENSIONS, clear_failed_logins, is_rate_limited,
+    record_failed_login, validate_upload_file
+)
 from app import db
 from datetime import datetime
+import hmac
 import os
 from sqlalchemy import text, Table, MetaData, select, and_, delete as sa_delete, insert as sa_insert, func
 
 main_bp = Blueprint('main', __name__)
+
+# Endpoints in main_bp that do NOT require an Admin (`user_id`) session
+# (Candidate routes individually enforce `session['candidate_id']`.)
+_PUBLIC_OR_CANDIDATE_ENDPOINTS = {
+    'main.favicon',
+    'main.index',
+    'main.login',
+    'main.logout',
+    'main.candidate_landing',
+    'main.candidate_instruction',
+    'main.candidate_domicile_ppp',
+    'main.candidate_register',
+    'main.candidate_login',
+    'main.candidate_logout',
+    'main.candidate_dashboard',
+    'main.candidate_personal_info',
+    'main.candidate_address_info',
+    'main.candidate_education_info',
+    'main.candidate_additional_info',
+    'main.candidate_upload_docs',
+    'main.candidate_declaration',
+    'main.candidate_payment',
+    'main.api_get_degrees',
+    'main.ppp_dev_get_members',
+    'main.ppp_dev_send_otp',
+    'main.ppp_dev_verify_otp',
+    'main.get_colleges_by_degree',
+    'main.get_specializations_by_college',
+    'main.get_specializations',
+}
+
+
+@main_bp.before_request
+def _enforce_admin_auth_on_masters():
+    ep = request.endpoint
+    if not ep or ep in _PUBLIC_OR_CANDIDATE_ENDPOINTS:
+        return None
+    if not session.get('user_id'):
+        flash('Please login as administrator to access this section.', 'error')
+        return redirect(url_for('main.login'))
+    return None
+
+
+def _verify_admin_credentials(username: str, password: str):
+    """Verify admin login against UM_Users_Mst (or ADMIN_USERNAME/ADMIN_PASSWORD env)."""
+    uname = (username or '').strip()
+    pwd = password or ''
+    if not uname or not pwd:
+        return None
+
+    env_user = os.environ.get('ADMIN_USERNAME', '').strip()
+    env_pass = os.environ.get('ADMIN_PASSWORD', '')
+    if env_user and env_pass and hmac.compare_digest(uname.lower(), env_user.lower()) and hmac.compare_digest(pwd, env_pass):
+        return {'pk_userId': env_user, 'loginname': env_user, 'name': 'Administrator', 'fk_roleId': 1}
+
+    try:
+        row = db.session.execute(
+            text("""
+                SELECT TOP 1 pk_userId, loginname, name, password, fk_roleId, active
+                FROM UM_Users_Mst
+                WHERE LOWER(LTRIM(RTRIM(loginname))) = LOWER(:u)
+            """),
+            {'u': uname},
+        ).mappings().first()
+        if not row or row.get('active') is False:
+            return None
+        stored = (row.get('password') or '').strip()
+        if not stored:
+            return None
+        # Support Werkzeug hashes (pbkdf2:/scrypt:) as well as legacy plaintext DB entries
+        if stored.startswith(('pbkdf2:', 'scrypt:')):
+            if check_password_hash(stored, pwd):
+                return dict(row)
+        elif hmac.compare_digest(stored, pwd):
+            return dict(row)
+    except Exception:
+        return None
+    return None
+
 
 @main_bp.route('/favicon.ico')
 def favicon():
     return send_from_directory(os.path.join(main_bp.root_path, '../static/img'), 'favicon.svg', mimetype='image/svg+xml')
 
 @main_bp.route('/')
-def index(): return redirect('/candidate_landing')
+def index():
+    return redirect(url_for('main.candidate_landing'))
 
 @main_bp.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
-        session['user_id'] = 'admin'
-        return redirect('/dashboard')
+        username = (request.form.get('username') or '').strip()
+        password = request.form.get('password') or ''
+        rate_key = f"admin:{request.remote_addr}:{username.lower()}"
+
+        if is_rate_limited(rate_key):
+            flash('Too many failed login attempts. Please wait 5 minutes before trying again.', 'error')
+            return render_template('login.html'), 429
+
+        user_rec = _verify_admin_credentials(username, password)
+        if user_rec:
+            clear_failed_logins(rate_key)
+            session.clear()  # Prevent session fixation (OWASP A07)
+            session.permanent = True
+            session['user_id'] = user_rec.get('pk_userId') or user_rec.get('loginname')
+            session['username'] = user_rec.get('loginname')
+            session['user_name'] = user_rec.get('name') or user_rec.get('loginname')
+            session['role_id'] = user_rec.get('fk_roleId')
+            return redirect(url_for('main.dashboard'))
+
+        record_failed_login(rate_key)
+        flash('Invalid username or password.', 'error')
+        return render_template('login.html'), 401
     return render_template('login.html')
 
 @main_bp.route('/dashboard')
@@ -51,13 +156,11 @@ def api_get_degrees(dtype_id):
 # ==========================================
 # DEVELOPMENT PPP API SIMULATOR
 # ==========================================
-import time
 
 @main_bp.route('/api/ppp_dev/get_members', methods=['POST'])
 def ppp_dev_get_members():
-    time.sleep(0.5) # Simulate network latency
-    data = request.get_json()
-    family_id = data.get('family_id', '').upper()
+    data = request.get_json(silent=True) or {}
+    family_id = str(data.get('family_id', '')).strip().upper()
     
     if len(family_id) >= 5:
         # Simulate a successful API response from Haryana Govt
@@ -73,8 +176,7 @@ def ppp_dev_get_members():
 
 @main_bp.route('/api/ppp_dev/send_otp', methods=['POST'])
 def ppp_dev_send_otp():
-    time.sleep(0.5)
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     member_id = data.get('member_id')
     if member_id:
         return jsonify({
@@ -86,9 +188,8 @@ def ppp_dev_send_otp():
 
 @main_bp.route('/api/ppp_dev/verify_otp', methods=['POST'])
 def ppp_dev_verify_otp():
-    time.sleep(0.5)
-    data = request.get_json()
-    otp = data.get('otp')
+    data = request.get_json(silent=True) or {}
+    otp = str(data.get('otp', '')).strip()
     member_id = data.get('member_id')
     
     if otp == '123456': # Our dev testing OTP
@@ -245,17 +346,32 @@ def candidate_register():
 @main_bp.route('/candidate_login', methods=['GET', 'POST'])
 def candidate_login():
     if request.method == 'POST':
-        login_id = request.form.get('login_id')
-        password = request.form.get('password')
+        login_id = (request.form.get('login_id') or '').strip()
+        password = request.form.get('password') or ''
+        rate_key = f"cand:{request.remote_addr}:{login_id.lower()}"
+
+        if is_rate_limited(rate_key):
+            flash('Too many failed login attempts. Please wait 5 minutes before trying again.', 'error')
+            return render_template('candidate_login.html'), 429
 
         user = PARegistrationMst.query.filter((PARegistrationMst.email == login_id) | (PARegistrationMst.mobileno == login_id)).first()
+        valid_pwd = False
+        if user and user.pwd:
+            if user.pwd.startswith(('pbkdf2:', 'scrypt:')):
+                valid_pwd = check_password_hash(user.pwd, password)
+            else:
+                valid_pwd = hmac.compare_digest(user.pwd, password)
 
-        if user and (check_password_hash(user.pwd, password) or user.pwd == password):
+        if valid_pwd:
+            clear_failed_logins(rate_key)
+            session.clear()
+            session.permanent = True
             session['candidate_id'] = user.id
             session['candidate_name'] = user.s_name
             flash('Logged in successfully', 'success')
             return redirect(url_for('main.candidate_dashboard'))
         else:
+            record_failed_login(rate_key)
             flash('Invalid credentials', 'error')
 
     return render_template('candidate_login.html')
@@ -865,10 +981,13 @@ def notifications_links():
             filename_val = None
             f = request.files.get('pdf_file')
             if f and f.filename:
-                import os
-                filename_val = f.filename
-                upload_dir = os.path.join('app', 'static', 'uploads')
-                if not os.path.exists(upload_dir): os.makedirs(upload_dir)
+                safe_name, err = validate_upload_file(f, ALLOWED_DOC_EXTENSIONS)
+                if err:
+                    flash(err, 'error')
+                    return redirect(url_for('main.notifications_links'))
+                filename_val = f"{datetime.now().strftime('%Y%m%d%H%M%S')}_{safe_name}"
+                upload_dir = os.path.join(current_app.root_path, 'static', 'uploads')
+                os.makedirs(upload_dir, exist_ok=True)
                 f.save(os.path.join(upload_dir, filename_val))
 
             if nid:

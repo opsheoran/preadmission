@@ -3,7 +3,49 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>CCSHAU :: ADMIN</title>
+    <script>
+    (function() {
+        const APP_PREFIX = {{ request.script_root | tojson }};
+        window.APP_PREFIX = APP_PREFIX;
+        function _withPrefix(url) {
+            if (APP_PREFIX && typeof url === 'string' && url.startsWith('/') && !url.startsWith('//')
+                && url !== APP_PREFIX && !url.startsWith(APP_PREFIX + '/')) {
+                return APP_PREFIX + url;
+            }
+            return url;
+        }
+        const origFetch = window.fetch;
+        if (origFetch) {
+            window.fetch = function(input, init) {
+                init = init || {};
+                if (typeof input === 'string') {
+                    input = _withPrefix(input);
+                }
+                const method = (init.method || 'GET').toUpperCase();
+                if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+                    const meta = document.querySelector('meta[name="csrf-token"]');
+                    if (meta && meta.content) {
+                        const hdrs = new Headers(init.headers || {});
+                        if (!hdrs.has('X-CSRFToken')) hdrs.set('X-CSRFToken', meta.content);
+                        init.headers = hdrs;
+                    }
+                }
+                return origFetch.call(this, input, init);
+            };
+        }
+        if (window.XMLHttpRequest && XMLHttpRequest.prototype.open) {
+            const origOpen = XMLHttpRequest.prototype.open;
+            XMLHttpRequest.prototype.open = function(method, url) {
+                if (typeof url === 'string') {
+                    arguments[1] = _withPrefix(url);
+                }
+                return origOpen.apply(this, arguments);
+            };
+        }
+    })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/favicon.svg') }}">
     
     <!-- Flatpickr (MIT Licensed) -->
@@ -412,8 +454,8 @@
                 <li class="dropdown">
                     <a class="main-trigger">Answer Key ▼</a>
                     <div class="dropdown-content">
-                        <a href="#">Answer Key Details</a>
-                        <a href="#">Upload Answer Key</a>
+                        <a href="{{ url_for('answer_key.answer_key_details') }}">Answer Key Details</a>
+                        <a href="{{ url_for('answer_key.upload_answer_key') }}">Upload Answer Key</a>
                     </div>
                 </li>
             </ul>
@@ -467,20 +509,46 @@
 
         document.addEventListener('click', function(e) {
             var target = e.target.closest('a');
-            if (target && target.href && !target.href.includes('#') && !target.href.startsWith('javascript:')) {
+            if (target && target.href && !target.href.includes('#') && !target.href.startsWith('javascript:')
+                && target.getAttribute('target') !== '_blank' && !target.hasAttribute('download')) {
                 showLoading();
             }
         });
-        document.addEventListener('submit', function() { showLoading(); });
+        document.addEventListener('submit', function(e) {
+            var submitter = e.submitter || document.activeElement;
+            var actVal = (submitter && submitter.value ? submitter.value : '').toLowerCase();
+            var isDownload = (
+                (e.target && e.target.getAttribute('target') === '_blank') ||
+                (submitter && submitter.getAttribute('formtarget') === '_blank') ||
+                actVal.includes('pdf') || actVal.includes('excel') || actVal.includes('export') ||
+                actVal.includes('download') || actVal === 'generate' || actVal === 'generate_admit_cards'
+            );
+            showLoading(isDownload);
+        });
 
-        function showLoading() {
+        var _loadingTimer = null;
+        function showLoading(autoComplete) {
             var bar = document.getElementById('progress-bar');
+            if (!bar) return;
+            if (_loadingTimer) clearInterval(_loadingTimer);
             bar.style.opacity = '1'; bar.style.width = '30%';
             var width = 30;
-            var interval = setInterval(function() {
-                if (width >= 95) clearInterval(interval);
-                else { width += 2; bar.style.width = width + '%'; }
-            }, 100);
+            _loadingTimer = setInterval(function() {
+                if (width >= 95) {
+                    clearInterval(_loadingTimer);
+                    _loadingTimer = null;
+                } else {
+                    width += 4;
+                    bar.style.width = width + '%';
+                }
+            }, 80);
+            if (autoComplete) {
+                setTimeout(function() {
+                    if (_loadingTimer) { clearInterval(_loadingTimer); _loadingTimer = null; }
+                    bar.style.width = '100%';
+                    setTimeout(function() { bar.style.opacity = '0'; }, 350);
+                }, 1400);
+            }
         }
     </script>
 </body>

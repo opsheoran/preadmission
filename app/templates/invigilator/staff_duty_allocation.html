@@ -4,6 +4,11 @@
     .DivStyleWithScroll { border: 1px solid #A4B583; font-size: 12px; overflow: scroll; width: 200px; height: 150px; background-color: white; }
     .req-star { color: red; font-weight: bold; margin-left: 2px; display: inline-block; }
     td.required { white-space: nowrap; }
+    .btn-pick { background: #1565c0; color: #fff; border: 1px solid #0d47a1; padding: 2px 10px; font-size: 11px; font-weight: bold; border-radius: 3px; cursor: pointer; }
+    .btn-pick:hover { background: #0d47a1; }
+    .btn-pick.picked { background: #2e7d32; border-color: #1b5e20; }
+    tr.row-picked { background-color: #e8f5e9 !important; }
+    .selected-banner { display: none; margin: 8px 0 10px 0; padding: 7px 12px; background: #e8f5e9; border: 1px solid #81c784; border-radius: 4px; color: #1b5e20; font-size: 12px; }
 </style>
 
 <form method="POST" action="{{ url_for('invigilator.staff_duties_master') }}" id="mainForm" onsubmit="return validateDates();">
@@ -14,7 +19,7 @@
     <table class="table-form">
         <tbody>
             <tr>
-                <td class="tableheading" colspan="9">Allocation Of Staff For Entrance Test   
+                <td class="tableheading" colspan="9">Allocation Of Staff For Entrance Test
                     <span style="float: right;">
                         <a id="btnBackAddNew" href="{{ url_for('invigilator.staff_duties_master') }}" style="color:white; text-decoration:underline;">BACK TO ET LIST</a>
                     </span>
@@ -22,6 +27,16 @@
             </tr>
             <tr>
                 <td colspan="9" style="padding: 10px;">
+                    {% with messages = get_flashed_messages(with_categories=true) %}
+                      {% if messages %}
+                        <div style="margin-bottom: 10px;">
+                        {% for category, message in messages %}
+                          <span class="flash-inline flash-{{ category }}-inline">{{ message }}</span>
+                        {% endfor %}
+                        </div>
+                      {% endif %}
+                    {% endwith %}
+
                     <table cellpadding="3" cellspacing="0" border="0" style="width: 100%; text-align: left; border:none;">
                         <tr>
                             <td class="vtext" style="width: 12%; text-align: right; vertical-align: middle;">Session</td>
@@ -68,20 +83,20 @@
                             <td class="vtext" style="text-align: right; vertical-align: middle;">Staff Type</td>
                             <td class="colon" style="vertical-align: middle;">:</td>
                             <td class="required" style="vertical-align: middle;">
-                                <select name="staff_type_id" id="staff_type_id" class="dropdownlong" required>
+                                <select name="staff_type_id" id="staff_type_id" class="dropdownlong" required onchange="filterStaffCategories(true)">
                                     <option value="">--Select Staff Type--</option>
                                     {% for t in staff_types %}
                                     <option value="{{ t.id }}" {{ 'selected' if edit_duty and edit_duty.fk_staff_type_id == t.id else '' }}>{{ t.description }}</option>
                                     {% endfor %}
                                 </select> <span class="req-star">*</span>
                             </td>
-                            <td class="vtext" style="text-align: right; vertical-align: middle;">Staff Category</td>
+                            <td class="vtext" style="text-align: right; vertical-align: middle;">Role / Category</td>
                             <td class="colon" style="vertical-align: middle;">:</td>
                             <td class="required" style="vertical-align: middle;">
-                                <select name="staff_cat_id" id="staff_cat_id" class="dropdownlong" required>
-                                    <option value="">--Select Staff Category--</option>
+                                <select name="staff_cat_id" id="staff_cat_id" class="dropdownlong" required onchange="onStaffCategoryChange()">
+                                    <option value="">--Select Role in Exam--</option>
                                     {% for c in categories %}
-                                    <option value="{{ c.id }}" {{ 'selected' if edit_duty and edit_duty.fk_staff_cat_id == c.id else '' }}>{{ c.description }}</option>
+                                    <option value="{{ c.id }}" data-staff-type="{{ c.fk_staff_type_id or '' }}" {{ 'selected' if edit_duty and edit_duty.fk_staff_cat_id == c.id else '' }}>{{ c.description }}</option>
                                     {% endfor %}
                                 </select> <span class="req-star">*</span>
                             </td>
@@ -103,7 +118,7 @@
                             <td class="vtext" style="text-align: right; vertical-align: middle;">Exam Center</td>
                             <td class="colon" style="vertical-align: middle;">:</td>
                             <td class="required" style="vertical-align: middle;">
-                                <select name="exam_center_id" id="exam_center_id" class="dropdownlong" required onchange="onETChange()">
+                                <select name="exam_center_id" id="exam_center_id" class="dropdownlong" required onchange="loadCenterRooms(this.value)">
                                     <option value="">-- Select Exam Center --</option>
                                     {% for c in centers %}
                                     <option value="{{ c.id }}" {{ 'selected' if (edit_duty and edit_duty.fk_exam_center_id == c.id) else '' }}>{{ c.name }}</option>
@@ -115,24 +130,24 @@
                             <td class="vtext" style="text-align: right; vertical-align: middle;">From Date</td>
                             <td class="colon" style="vertical-align: middle;">:</td>
                             <td class="required" style="vertical-align: middle;">
-                                <input name="from_date" id="from_date" type="text" value="{{ edit_from_date }}" class="textboxmedium datepicker-dmy" required> <span class="req-star">*</span>
+                                <input name="from_date" id="from_date" type="text" value="{{ edit_from_date }}" class="textboxmedium datepicker-dmy" required onchange="calcAmount()"> <span class="req-star">*</span>
                             </td>
                             <td class="vtext" style="text-align: right; vertical-align: middle;">To Date</td>
                             <td class="colon" style="vertical-align: middle;">:</td>
                             <td class="required" style="vertical-align: middle;">
-                                <input name="to_date" id="to_date" type="text" value="{{ edit_to_date }}" class="textboxmedium datepicker-dmy" required> <span class="req-star">*</span>
+                                <input name="to_date" id="to_date" type="text" value="{{ edit_to_date }}" class="textboxmedium datepicker-dmy" required onchange="calcAmount()"> <span class="req-star">*</span>
                             </td>
                         </tr>
                         <tr>
                             <td class="vtext" style="text-align: right; vertical-align: middle;">Remuneration Type</td>
                             <td class="colon" style="vertical-align: middle;">:</td>
                             <td style="vertical-align: middle;">
-                                <input name="rem_type" type="text" value="{{ edit_duty.remuneration_type if edit_duty else '' }}" class="textboxmedium">
+                                <input name="rem_type" id="rem_type" type="text" value="{{ edit_duty.remuneration_type if edit_duty else '' }}" class="textboxmedium" placeholder="Day Wise / Fixed" onkeyup="calcAmount()" onchange="calcAmount()">
                             </td>
                             <td class="vtext" style="text-align: right; vertical-align: middle;">Rate</td>
                             <td class="colon" style="vertical-align: middle;">:</td>
                             <td style="vertical-align: middle;">
-                                <input name="rate" id="rate" type="text" value="{{ edit_duty.rate if edit_duty else '0.00' }}" class="textboxmedium" onkeyup="calcAmount()">
+                                <input name="rate" id="rate" type="text" value="{{ edit_duty.rate if edit_duty else '0.00' }}" class="textboxmedium" onkeyup="calcAmount()" onchange="calcAmount()">
                             </td>
                         </tr>
                         <tr>
@@ -155,75 +170,223 @@
                     </table>
 
                     <fieldset style="border: 1px solid #ccc; padding: 10px; margin-top: 15px;">
-                        <legend style="font-weight: bold; padding: 0 5px;">Staff Selection</legend>
+                        <legend style="font-weight: bold; padding: 0 5px;">Staff Selection (Choose Employee for Duty)</legend>
                         <div style="margin-bottom: 10px;">
                             <input id="staff_mode_0" type="radio" name="staff_mode" value="0" {{ 'checked' if (not edit_duty or edit_duty.emp_id) else '' }} onclick="toggleStaffMode()">
-                            <label for="staff_mode_0" style="font-weight:bold;">Internal Staff</label>
-                            &nbsp;&nbsp;&nbsp;
+                            <label for="staff_mode_0" style="font-weight:bold; cursor:pointer;">Internal Staff (HAU ERP)</label>
+                            &nbsp;&nbsp;&nbsp;&nbsp;
                             <input id="staff_mode_1" type="radio" name="staff_mode" value="1" {{ 'checked' if (edit_duty and edit_duty.fk_ex_staff_id) else '' }} onclick="toggleStaffMode()">
-                            <label for="staff_mode_1" style="font-weight:bold;">External Staff</label>
+                            <label for="staff_mode_1" style="font-weight:bold; cursor:pointer;">External Staff (Other Schools / School Principals)</label>
                         </div>
 
+                        <!-- INTERNAL HAU ERP STAFF PICKER -->
                         <div class="internal-only" style="margin-bottom: 15px;">
-                            <table cellpadding="3" cellspacing="0" border="0" style="width: 100%;">
+                            <div class="tablesubheading" style="margin: 0 0 8px 0; padding: 4px 8px; font-size: 12px;">
+                                Employee Search (Live from HAU ERP &mdash; SAL_Employee_Mst)
+                            </div>
+                            <input type="hidden" name="emp_id" id="selected_emp_id" value="{{ edit_duty.emp_id if edit_duty else '' }}">
+                            <input type="hidden" name="emp_code" id="selected_emp_code" value="{{ edit_duty.emp_code if edit_duty else '' }}">
+                            <table cellpadding="3" cellspacing="0" border="0" style="width: 100%; background: #f8fafc; border: 1px solid #d5dde8; padding: 6px;">
                                 <tr>
-                                    <td class="vtext" style="width: 12%; text-align:right;">Emp Code</td>
+                                    <td class="vtext" style="width: 13%; text-align:right;">Employee Code</td>
                                     <td class="colon" style="width: 2%;">:</td>
-                                    <td style="width: 20%;"><input name="search_emp_code" type="text" class="textboxmedium" value="{{ request.args.get('search_emp_code', '') }}"></td>
-                                    <td class="vtext" style="width: 12%; text-align:right;">Emp Name</td>
+                                    <td style="width: 18%;"><input id="erp_emp_code" type="text" class="textboxmedium" placeholder="e.g. HAU00212" value="{{ request.args.get('search_emp_code', '') }}" onkeydown="if(event.key==='Enter'){event.preventDefault();searchErpEmployees();}"></td>
+                                    <td class="vtext" style="width: 13%; text-align:right;">Employee Name</td>
+                                    <td class="colon" style="width: 2%;">:</td>
+                                    <td style="width: 18%;"><input id="erp_emp_name" type="text" class="textboxmedium" placeholder="Name..." value="{{ request.args.get('search_emp_name', '') }}" onkeydown="if(event.key==='Enter'){event.preventDefault();searchErpEmployees();}"></td>
+                                    <td class="vtext" style="width: 13%; text-align:right;">Location</td>
                                     <td class="colon" style="width: 2%;">:</td>
                                     <td>
-                                        <input name="search_emp_name" type="text" class="textboxmedium" value="{{ request.args.get('search_emp_name', '') }}">
-                                        <button type="submit" formaction="{{ url_for('invigilator.staff_duties_master', action='add_new') }}" class="btn btn-save" style="padding: 2px 10px;">Search Employee</button>
+                                        <select id="erp_loc_id" class="dropdownlong">
+                                            <option value="">-- Select Location --</option>
+                                            {% for item in erp_masters.locations %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+                                        </select>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td class="vtext" style="text-align:right;">Department</td>
+                                    <td class="colon">:</td>
+                                    <td>
+                                        <select id="erp_dept_id" class="dropdownlong">
+                                            <option value="">-- Select Department --</option>
+                                            {% for item in erp_masters.departments %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+                                        </select>
+                                    </td>
+                                    <td class="vtext" style="text-align:right;">Designation</td>
+                                    <td class="colon">:</td>
+                                    <td>
+                                        <select id="erp_desig_id" class="dropdownlong">
+                                            <option value="">-- Select Designation --</option>
+                                            {% for item in erp_masters.designations %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+                                        </select>
+                                    </td>
+                                    <td class="vtext" style="text-align:right;">Nature Type</td>
+                                    <td class="colon">:</td>
+                                    <td>
+                                        <select id="erp_nature_id" class="dropdownlong">
+                                            <option value="">-- Select Nature --</option>
+                                            {% for item in erp_masters.natures %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+                                        </select>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td class="vtext" style="text-align:right;">Controlling Officer</td>
+                                    <td class="colon">:</td>
+                                    <td>
+                                        <select id="erp_controlling_id" class="dropdownlong">
+                                            <option value="">-- Select Controlling --</option>
+                                            {% for item in erp_masters.controlling %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+                                        </select>
+                                    </td>
+                                    <td class="vtext" style="text-align:right;">Posting City</td>
+                                    <td class="colon">:</td>
+                                    <td>
+                                        <select id="erp_city_id" class="dropdownlong">
+                                            <option value="">-- Select City --</option>
+                                            {% for item in erp_masters.cities %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+                                        </select>
+                                    </td>
+                                    <td class="vtext" style="text-align:right;">Gender / Grade</td>
+                                    <td class="colon">:</td>
+                                    <td>
+                                        <select id="erp_gender" class="dropdown" style="width: 90px;">
+                                            <option value="">All</option>
+                                            <option value="M">Male</option>
+                                            <option value="F">Female</option>
+                                        </select>
+                                        <input id="erp_grade_pay" type="text" class="textboxmedium" style="width: 90px;" placeholder="Min GP">
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td colspan="9" style="text-align: center; padding-top: 6px;">
+                                        <button type="button" class="btn btn-save" onclick="searchErpEmployees()" style="padding: 3px 16px;">SEARCH HAU ERP STAFF</button>
+                                        <button type="button" class="btn btn-reset" onclick="resetErpSearch()" style="padding: 3px 14px; margin-left: 6px;">RESET</button>
+                                        <span id="erpSearchStatus" style="margin-left: 12px; font-weight: bold; color: #0d47a1; font-size: 11px;"></span>
                                     </td>
                                 </tr>
                             </table>
-                            {% if employees %}
-                            <div style="margin-top: 10px; max-height: 200px; overflow-y: auto; border: 1px solid #B0B0B0;">
+                            <div id="erpResultsWrap" style="margin-top: 8px; max-height: 240px; overflow-y: auto; border: 1px solid #B0B0B0; display: {{ 'block' if employees else 'none' }};">
                                 <table class="grid-table" style="margin: 0; width:100%;">
                                     <thead>
                                         <tr>
-                                            <th style="width: 5%; text-align: center;">Select</th>
+                                            <th style="width: 9%; text-align: center;">Action</th>
                                             <th style="text-align: left; padding-left: 5px;">Emp Code</th>
                                             <th style="text-align: left; padding-left: 5px;">Staff Name</th>
-                                            <th style="text-align: left; padding-left: 5px;">Designation</th>
                                             <th style="text-align: left; padding-left: 5px;">Department</th>
+                                            <th style="text-align: left; padding-left: 5px;">Designation</th>
+                                            <th style="text-align: left; padding-left: 5px;">Location</th>
+                                            <th style="text-align: left; padding-left: 5px;">Contact No.</th>
+                                            <th style="text-align: center;">ET Status</th>
                                         </tr>
                                     </thead>
-                                    <tbody>
+                                    <tbody id="erpResultsBody">
                                         {% for emp in employees %}
                                         <tr style="background-color: {{ '#F8F8F8' if loop.index is divisibleby 2 else 'White' }};">
                                             <td style="text-align: center;">
-                                                <input type="radio" name="emp_id" value="{{ emp.id }}" data-name="{{ emp.name }}" data-desig="{{ emp.DesignationId }}" data-dept="{{ emp.DepartmentId }}" data-contact="{{ emp.mobile_no }}" onclick="populateInternal(this)" {{ 'checked' if edit_duty and edit_duty.emp_id == emp.id else '' }}>
+                                                {% if emp.is_exempted %}
+                                                <span style="color:#c62828;font-weight:bold;font-size:10px;">EXEMPTED</span>
+                                                {% else %}
+                                                <button type="button" class="btn-pick {{ 'picked' if edit_duty and edit_duty.emp_id == emp.emp_id else '' }}"
+                                                    data-empid="{{ emp.emp_id }}" data-empcode="{{ emp.emp_code }}"
+                                                    data-name="{{ emp.staff_name }}" data-desig="{{ emp.designation }}"
+                                                    data-dept="{{ emp.department }}" data-contact="{{ emp.contact_no }}"
+                                                    onclick="selectInternalBtn(this)">{{ '✓ SELECTED' if edit_duty and edit_duty.emp_id == emp.emp_id else 'SELECT' }}</button>
+                                                {% endif %}
                                             </td>
-                                            <td style="padding-left: 5px;">{{ emp.fk_empId }}</td>
-                                            <td style="padding-left: 5px;">{{ emp.name }}</td>
-                                            <td style="padding-left: 5px;">{{ emp.DesignationId }}</td>
-                                            <td style="padding-left: 5px;">{{ emp.DepartmentId }}</td>
+                                            <td style="padding-left: 5px; font-weight:600;">{{ emp.emp_code }}</td>
+                                            <td style="padding-left: 5px;">{{ emp.staff_name }}</td>
+                                            <td style="padding-left: 5px;">{{ emp.department }}</td>
+                                            <td style="padding-left: 5px;">{{ emp.designation }}</td>
+                                            <td style="padding-left: 5px;">{{ emp.location }}</td>
+                                            <td style="padding-left: 5px;">{{ emp.contact_no }}</td>
+                                            <td style="text-align: center;">{{ 'Exempted' if emp.is_exempted else (emp.assigned_info or 'Available') }}</td>
                                         </tr>
                                         {% endfor %}
                                     </tbody>
                                 </table>
                             </div>
-                            {% endif %}
                         </div>
 
+                        <!-- EXTERNAL SCHOOL STAFF PICKER (Searchable by School/Dept + Name + Quick Add + Excel Link) -->
                         <div class="external-only" style="display: none; margin-bottom: 15px;">
-                            <table cellpadding="3" cellspacing="0" border="0" style="width: 100%;">
+                            <input type="hidden" name="ex_staff_id" id="ex_staff_id" value="{{ edit_duty.fk_ex_staff_id if edit_duty and edit_duty.fk_ex_staff_id else '' }}">
+                            <div class="tablesubheading" style="margin: 0 0 8px 0; padding: 4px 8px; font-size: 12px;">
+                                External School / College Staff Search (Uploaded via External Staff Master)
+                                <span style="float: right;">
+                                    <a href="{{ url_for('invigilator.external_staff_master', search_et_id=search_et_id) }}" target="_blank" style="color: #fff; text-decoration: underline; font-size: 11px;">Open External Staff Master / Bulk Excel Upload</a>
+                                </span>
+                            </div>
+                            <table cellpadding="3" cellspacing="0" border="0" style="width: 100%; background: #f8fafc; border: 1px solid #d5dde8; padding: 6px;">
                                 <tr>
-                                    <td class="vtext" style="width: 15%; text-align:right;">Select External Staff</td>
+                                    <td class="vtext" style="width: 15%; text-align:right;">School / Department</td>
                                     <td class="colon" style="width: 2%;">:</td>
-                                    <td>
-                                        <select name="ex_staff_id" id="ex_staff_id" class="dropdownlong" onchange="populateExternal()">
-                                            <option value="">-- Select External Staff --</option>
-                                            {% for ex in external_staff_list %}
-                                            <option value="{{ ex.id }}" data-name="{{ ex.name }}" data-dept="{{ ex.department }}" data-desig="{{ ex.designation }}" data-contact="{{ ex.contact_no }}" {{ 'selected' if edit_duty and edit_duty.fk_ex_staff_id == ex.id else '' }}>{{ ex.name }} ({{ ex.department }})</option>
+                                    <td style="width: 24%;">
+                                        <select id="ext_dept_filter" class="dropdownlong" onchange="searchExternalStaff()">
+                                            <option value="">-- All Schools / Departments --</option>
+                                            {% for d in external_departments %}
+                                            <option value="{{ d }}">{{ d }}</option>
                                             {% endfor %}
                                         </select>
                                     </td>
+                                    <td class="vtext" style="width: 15%; text-align:right;">Name / Designation</td>
+                                    <td class="colon" style="width: 2%;">:</td>
+                                    <td style="width: 22%;">
+                                        <input id="ext_search_q" type="text" class="textboxmedium" placeholder="e.g. Principal or Name..." onkeydown="if(event.key==='Enter'){event.preventDefault();searchExternalStaff();}">
+                                    </td>
+                                    <td style="white-space: nowrap;">
+                                        <button type="button" class="btn btn-save" onclick="searchExternalStaff()" style="padding: 3px 12px;">SEARCH</button>
+                                        <button type="button" class="btn btn-reset" onclick="toggleQuickAddExt()" style="padding: 3px 10px; margin-left: 4px; background:#2d5a27; color:#fff; border-color:#1e3f1a;">+ QUICK ADD</button>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td colspan="7" style="padding: 2px 8px;">
+                                        <span id="extSearchStatus" style="font-weight:bold; color:#0d47a1; font-size:11px;">Tip: Filter by School (e.g. BDSS, CRPS, DAVPPS) or type "Principal" to assign the School Principal as Centre Supdt.</span>
+                                    </td>
                                 </tr>
                             </table>
+
+                            <!-- Inline Quick Add External Staff -->
+                            <div id="quickAddExtBox" style="display:none; margin-top: 8px; padding: 8px; background: #f1f8e9; border: 1px solid #aed581;">
+                                <strong style="font-size: 12px; color: #2d5a27;">Quick Add External School Staff (adds to External Staff Master for selected ET &amp; selects immediately):</strong>
+                                <table cellpadding="3" cellspacing="0" border="0" style="width: 100%; margin-top: 6px;">
+                                    <tr>
+                                        <td class="vtext" style="width: 12%; text-align:right;">Staff Name *</td>
+                                        <td style="width: 20%;"><input type="text" id="qa_ext_name" class="textboxmedium" placeholder="e.g. Dr. Sunita Sharma"></td>
+                                        <td class="vtext" style="width: 14%; text-align:right;">School / Dept *</td>
+                                        <td style="width: 18%;"><input type="text" id="qa_ext_dept" class="textboxmedium" placeholder="e.g. BDSS"></td>
+                                        <td class="vtext" style="width: 12%; text-align:right;">Designation</td>
+                                        <td style="width: 14%;"><input type="text" id="qa_ext_desig" class="textboxmedium" placeholder="Principal / Invigilator"></td>
+                                    </tr>
+                                    <tr>
+                                        <td class="vtext" style="text-align:right;">Contact No</td>
+                                        <td><input type="text" id="qa_ext_contact" class="textboxmedium" placeholder="10-digit mobile"></td>
+                                        <td colspan="4">
+                                            <button type="button" class="btn btn-save" onclick="quickAddExternalStaff()" style="padding: 3px 14px; background:#2d5a27; border-color:#1e3f1a;">ADD &amp; SELECT STAFF</button>
+                                            <button type="button" class="btn btn-reset" onclick="toggleQuickAddExt()" style="padding: 3px 10px; margin-left: 6px;">CANCEL</button>
+                                            <span id="qaExtMsg" style="margin-left: 10px; font-size: 11px; font-weight: bold;"></span>
+                                        </td>
+                                    </tr>
+                                </table>
+                            </div>
+
+                            <div id="extResultsWrap" style="margin-top: 8px; max-height: 240px; overflow-y: auto; border: 1px solid #B0B0B0; display: none;">
+                                <table class="grid-table" style="margin: 0; width:100%;">
+                                    <thead>
+                                        <tr>
+                                            <th style="width: 9%; text-align: center;">Action</th>
+                                            <th style="text-align: left; padding-left: 5px;">Staff Name</th>
+                                            <th style="text-align: left; padding-left: 5px;">School / Department</th>
+                                            <th style="text-align: left; padding-left: 5px;">Designation</th>
+                                            <th style="text-align: left; padding-left: 5px;">Contact No.</th>
+                                            <th style="text-align: center;">ET Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="extResultsBody"></tbody>
+                                </table>
+                            </div>
                         </div>
+
+                        <div id="selectedStaffBanner" class="selected-banner"></div>
 
                         <table cellpadding="3" cellspacing="0" border="0" style="width: 100%; text-align: left; border:none;">
                             <tr>
@@ -239,7 +402,7 @@
                                 </td>
                             </tr>
                             <tr>
-                                <td class="vtext" style="text-align:right;">Department / College</td>
+                                <td class="vtext" style="text-align:right;">Department / School</td>
                                 <td class="colon">:</td>
                                 <td class="required">
                                     <input type="text" name="department" id="department" value="{{ edit_duty.department if edit_duty else '' }}" class="textboxlong" readonly> <span class="req-star">*</span>
@@ -357,7 +520,7 @@
                 <a href="{{ url_for('invigilator.staff_duties_master', edit_id=st.id, search_session_id=search_session_id, search_et_id=search_et_id) }}" class="action-icon icon-edit" title="Edit"></a>
             </td>
             <td style="text-align: center;">
-                <a href="{{ url_for('invigilator.delete_duty', id=st.fk_staff_id) }}" class="action-icon icon-delete" title="Delete" onclick="return confirm('Are you sure you want to delete this assignment?');"></a>
+                <a href="{{ url_for('invigilator.delete_duty', id=st.id, search_session_id=search_session_id, search_et_id=search_et_id) }}" class="action-icon icon-delete" title="Delete" onclick="return confirm('Are you sure you want to delete this staff duty assignment?');"></a>
             </td>
         </tr>
         {% else %}
@@ -371,8 +534,8 @@
 {% if pagination %}
     {% set endpoint = 'invigilator.staff_duties_master' %}
     {% set extra_kwargs = {
-        'search_session_id': search_session_id, 
-        'search_et_id': search_et_id, 
+        'search_session_id': search_session_id,
+        'search_et_id': search_et_id,
         'action': 'add_new',
         'grid_filter_center': grid_filter_center,
         'grid_filter_dept': grid_filter_dept,
@@ -385,8 +548,9 @@
 
 <script>
     function parseDateStr(str) {
+        if (!str) return null;
         var parts = str.split('/');
-        if(parts.length === 3) {
+        if (parts.length === 3) {
             return new Date(parts[2], parts[1] - 1, parts[0]);
         }
         return null;
@@ -396,22 +560,23 @@
         var fromStr = document.getElementById('from_date').value;
         var toStr = document.getElementById('to_date').value;
         var etSel = document.getElementById('et_id');
-        var etDateStr = etSel.options[etSel.selectedIndex].getAttribute('data-date');
-        
-        if(fromStr && toStr) {
+        var etDateStr = etSel.options[etSel.selectedIndex] ? etSel.options[etSel.selectedIndex].getAttribute('data-date') : '';
+
+        if (!document.getElementById('staff_name').value.trim()) {
+            alert('Please search and click SELECT on an employee before saving.');
+            return false;
+        }
+
+        if (fromStr && toStr) {
             var fDate = parseDateStr(fromStr);
             var tDate = parseDateStr(toStr);
-            if(fDate > tDate) {
+            if (fDate && tDate && fDate > tDate) {
                 alert("From Date cannot be greater than To Date.");
                 return false;
             }
-        }
-        
-        if(fromStr && etDateStr) {
-            var fDate = parseDateStr(fromStr);
-            var etDate = parseDateStr(etDateStr);
-            if(fDate && etDate && tDate) {
-                if (etDate < fDate || etDate > tDate) {
+            if (fDate && tDate && etDateStr) {
+                var etDate = parseDateStr(etDateStr);
+                if (etDate && (etDate < fDate || etDate > tDate)) {
                     if (!confirm("The ET Date (" + etDateStr + ") does not fall between the assigned From Date and To Date. Are you sure you want to proceed?")) {
                         return false;
                     }
@@ -425,34 +590,76 @@
         var sid = document.getElementById('session_id').value;
         window.location.href = "{{ url_for('invigilator.staff_duties_master', action='add_new') }}&search_session_id=" + sid;
     }
-    
+
     function onETChange() {
         var sid = document.getElementById('session_id').value;
         var eid = document.getElementById('et_id').value;
         window.location.href = "{{ url_for('invigilator.staff_duties_master', action='add_new') }}&search_session_id=" + sid + "&search_et_id=" + eid;
     }
 
+    function filterStaffCategories(resetIfMismatch) {
+        var stId = document.getElementById('staff_type_id').value;
+        var catSel = document.getElementById('staff_cat_id');
+        var curOpt = catSel.options[catSel.selectedIndex];
+        for (var i = 1; i < catSel.options.length; i++) {
+            var opt = catSel.options[i];
+            var optType = opt.getAttribute('data-staff-type') || '';
+            opt.style.display = (!stId || optType === stId) ? '' : 'none';
+        }
+        if (resetIfMismatch && curOpt && curOpt.value && stId && (curOpt.getAttribute('data-staff-type') || '') !== stId) {
+            catSel.value = '';
+        }
+    }
+
+    function onStaffCategoryChange() {
+        var etId = document.getElementById('et_id').value;
+        var catId = document.getElementById('staff_cat_id').value;
+        var catOpt = document.getElementById('staff_cat_id').options[document.getElementById('staff_cat_id').selectedIndex];
+        // Auto-sync Staff Type if blank
+        if (catOpt && catOpt.value && !document.getElementById('staff_type_id').value) {
+            var tId = catOpt.getAttribute('data-staff-type');
+            if (tId) document.getElementById('staff_type_id').value = tId;
+        }
+        if (!catId) return;
+        fetch('/invigilator/api/category-remuneration?et_id=' + encodeURIComponent(etId || '') + '&staff_cat_id=' + encodeURIComponent(catId))
+            .then(function(r) { return r.json(); })
+            .then(function(res) {
+                if (res && res.found) {
+                    if (res.remuneration_type) document.getElementById('rem_type').value = res.remuneration_type;
+                    if (res.rate != null) document.getElementById('rate').value = Number(res.rate).toFixed(2);
+                    if (res.from_date && !document.getElementById('from_date').value) document.getElementById('from_date').value = res.from_date;
+                    if (res.to_date && !document.getElementById('to_date').value) document.getElementById('to_date').value = res.to_date;
+                    calcAmount();
+                }
+            })
+            .catch(function() {});
+    }
+
+    function showSelectedBanner(label) {
+        var banner = document.getElementById('selectedStaffBanner');
+        if (!label) {
+            banner.style.display = 'none';
+            banner.innerHTML = '';
+            return;
+        }
+        banner.innerHTML = '<strong>Selected Employee:</strong> ' + label;
+        banner.style.display = 'block';
+    }
+
     function toggleStaffMode() {
         var isExternal = document.getElementById('staff_mode_1').checked;
-        var intRows = document.querySelectorAll('.internal-only');
-        var extRows = document.querySelectorAll('.external-only');
-        
-        intRows.forEach(function(r) { r.style.display = isExternal ? 'none' : 'table-row'; });
-        extRows.forEach(function(r) { r.style.display = isExternal ? 'table-row' : 'none'; });
-        // The internal search is wrapped in div, wait, in table row it was applied. 
-        // Oh actually I wrapped them in <div class="internal-only"> so 'block' or 'none'.
-        // Let's fix that specific loop.
-        var intDivs = document.querySelectorAll('.internal-only');
-        var extDivs = document.querySelectorAll('.external-only');
-        
-        intDivs.forEach(function(r) { r.style.display = isExternal ? 'none' : 'block'; });
-        extDivs.forEach(function(r) { r.style.display = isExternal ? 'block' : 'none'; });
-        
+        document.querySelectorAll('.internal-only').forEach(function(r) { r.style.display = isExternal ? 'none' : 'block'; });
+        document.querySelectorAll('.external-only').forEach(function(r) { r.style.display = isExternal ? 'block' : 'none'; });
+
         if (isExternal) {
             document.getElementById('staff_name').removeAttribute('readonly');
             document.getElementById('department').removeAttribute('readonly');
             document.getElementById('designation').removeAttribute('readonly');
             document.getElementById('contact_no').removeAttribute('readonly');
+            // Auto-load first page of External Staff if ET is selected and table empty
+            if (document.getElementById('et_id').value && !document.getElementById('extResultsBody').innerHTML.trim()) {
+                searchExternalStaff();
+            }
         } else {
             document.getElementById('staff_name').setAttribute('readonly', 'readonly');
             document.getElementById('department').setAttribute('readonly', 'readonly');
@@ -461,27 +668,269 @@
         }
     }
 
-    function populateInternal(radio) {
-        document.getElementById('staff_name').value = radio.getAttribute('data-name');
-        document.getElementById('designation').value = radio.getAttribute('data-desig') || '';
-        document.getElementById('department').value = radio.getAttribute('data-dept') || '';
-        document.getElementById('contact_no').value = radio.getAttribute('data-contact') || '';
+    function selectInternalBtn(btn) {
+        document.querySelectorAll('#erpResultsBody .btn-pick').forEach(function(b) {
+            b.classList.remove('picked');
+            b.textContent = 'SELECT';
+            if (b.closest('tr')) b.closest('tr').classList.remove('row-picked');
+        });
+        btn.classList.add('picked');
+        btn.textContent = '✓ SELECTED';
+        if (btn.closest('tr')) btn.closest('tr').classList.add('row-picked');
+
+        var empId = btn.getAttribute('data-empid') || '';
+        var empCode = btn.getAttribute('data-empcode') || '';
+        var name = btn.getAttribute('data-name') || '';
+        var desig = btn.getAttribute('data-desig') || '';
+        var dept = btn.getAttribute('data-dept') || '';
+        var contact = btn.getAttribute('data-contact') || '';
+
+        document.getElementById('selected_emp_id').value = empId;
+        document.getElementById('selected_emp_code').value = empCode;
+        document.getElementById('ex_staff_id').value = '';
+        document.getElementById('staff_name').value = name;
+        document.getElementById('designation').value = desig;
+        document.getElementById('department').value = dept;
+        document.getElementById('contact_no').value = contact;
+        showSelectedBanner(_esc(name) + ' (' + _esc(empCode || empId) + ') &mdash; ' + _esc(desig) + ', ' + _esc(dept) + ' [Internal HAU ERP]');
     }
 
-    function populateExternal() {
-        var sel = document.getElementById('ex_staff_id');
-        var opt = sel.options[sel.selectedIndex];
-        if(opt && opt.value) {
-            document.getElementById('staff_name').value = opt.getAttribute('data-name');
-            document.getElementById('designation').value = opt.getAttribute('data-desig') || '';
-            document.getElementById('department').value = opt.getAttribute('data-dept') || '';
-            document.getElementById('contact_no').value = opt.getAttribute('data-contact') || '';
-        } else {
-            document.getElementById('staff_name').value = '';
-            document.getElementById('designation').value = '';
-            document.getElementById('department').value = '';
-            document.getElementById('contact_no').value = '';
+    function selectExternalBtn(btn) {
+        document.querySelectorAll('#extResultsBody .btn-pick').forEach(function(b) {
+            b.classList.remove('picked');
+            b.textContent = 'SELECT';
+            if (b.closest('tr')) b.closest('tr').classList.remove('row-picked');
+        });
+        btn.classList.add('picked');
+        btn.textContent = '✓ SELECTED';
+        if (btn.closest('tr')) btn.closest('tr').classList.add('row-picked');
+
+        var exId = btn.getAttribute('data-exid') || '';
+        var name = btn.getAttribute('data-name') || '';
+        var dept = btn.getAttribute('data-dept') || '';
+        var desig = btn.getAttribute('data-desig') || '';
+        var contact = btn.getAttribute('data-contact') || '';
+
+        document.getElementById('ex_staff_id').value = exId;
+        document.getElementById('selected_emp_id').value = '';
+        document.getElementById('selected_emp_code').value = '';
+        document.getElementById('staff_name').value = name;
+        document.getElementById('department').value = dept;
+        document.getElementById('designation').value = desig;
+        document.getElementById('contact_no').value = contact;
+        showSelectedBanner(_esc(name) + ' &mdash; ' + _esc(desig) + ', ' + _esc(dept) + ' [External School Staff]');
+    }
+
+    function _esc(v) {
+        return String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    function searchErpEmployees() {
+        var params = new URLSearchParams();
+        var map = {
+            emp_code: 'erp_emp_code', emp_name: 'erp_emp_name', loc_id: 'erp_loc_id',
+            dept_id: 'erp_dept_id', desig_id: 'erp_desig_id', nature_id: 'erp_nature_id',
+            controlling_id: 'erp_controlling_id', city_id: 'erp_city_id',
+            gender: 'erp_gender', grade_pay: 'erp_grade_pay'
+        };
+        Object.keys(map).forEach(function(k) {
+            var el = document.getElementById(map[k]);
+            if (el && el.value.trim()) params.set(k, el.value.trim());
+        });
+        var etEl = document.getElementById('et_id');
+        if (etEl && etEl.value) params.set('et_id', etEl.value);
+
+        var statusEl = document.getElementById('erpSearchStatus');
+        var wrap = document.getElementById('erpResultsWrap');
+        var tbody = document.getElementById('erpResultsBody');
+        var curEmpId = document.getElementById('selected_emp_id').value;
+        statusEl.textContent = 'Fetching live employees from HAU ERP...';
+        wrap.style.display = 'block';
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:10px;">Loading HAU ERP employees...</td></tr>';
+
+        fetch('/invigilator/api/erp-employees?' + params.toString())
+            .then(function(r) { return r.json(); })
+            .then(function(res) {
+                var list = (res && res.employees) ? res.employees : [];
+                statusEl.textContent = list.length + ' active HAU ERP employee(s) found';
+                if (!list.length) {
+                    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:10px;color:#666;">No matching employees found in HAU ERP.</td></tr>';
+                    return;
+                }
+                tbody.innerHTML = list.map(function(emp, idx) {
+                    var bg = (idx % 2 === 1) ? '#F8F8F8' : 'White';
+                    var isSel = curEmpId && curEmpId === emp.emp_id;
+                    var pickCell = emp.is_exempted
+                        ? '<span style="color:#c62828;font-weight:bold;font-size:10px;">EXEMPTED</span>'
+                        : '<button type="button" class="btn-pick' + (isSel ? ' picked' : '') + '"' +
+                          ' data-empid="' + _esc(emp.emp_id) + '"' +
+                          ' data-empcode="' + _esc(emp.emp_code) + '"' +
+                          ' data-name="' + _esc(emp.staff_name) + '"' +
+                          ' data-desig="' + _esc(emp.designation) + '"' +
+                          ' data-dept="' + _esc(emp.department) + '"' +
+                          ' data-contact="' + _esc(emp.contact_no) + '"' +
+                          ' onclick="selectInternalBtn(this)">' + (isSel ? '✓ SELECTED' : 'SELECT') + '</button>';
+                    var badge = emp.is_exempted
+                        ? '<span style="background:#fdecea;color:#b71c1c;padding:2px 6px;border-radius:3px;font-size:10px;font-weight:bold;">Exempted</span>'
+                        : (emp.assigned_info
+                            ? '<span style="background:#fff3cd;color:#856404;padding:2px 6px;border-radius:3px;font-size:10px;">' + _esc(emp.assigned_info) + '</span>'
+                            : '<span style="background:#e8f5e9;color:#1b5e20;padding:2px 6px;border-radius:3px;font-size:10px;">Available</span>');
+                    return '<tr class="' + (isSel ? 'row-picked' : '') + '" style="background-color:' + bg + ';">' +
+                        '<td style="text-align:center;">' + pickCell + '</td>' +
+                        '<td style="padding-left:5px;font-weight:600;">' + _esc(emp.emp_code) + '</td>' +
+                        '<td style="padding-left:5px;">' + _esc(emp.staff_name) + '</td>' +
+                        '<td style="padding-left:5px;">' + _esc(emp.department) + '</td>' +
+                        '<td style="padding-left:5px;">' + _esc(emp.designation) + '</td>' +
+                        '<td style="padding-left:5px;">' + _esc(emp.location) + '</td>' +
+                        '<td style="padding-left:5px;">' + _esc(emp.contact_no) + '</td>' +
+                        '<td style="text-align:center;">' + badge + '</td>' +
+                    '</tr>';
+                }).join('');
+            })
+            .catch(function() {
+                statusEl.textContent = 'Error querying HAU ERP.';
+                tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#c62828;padding:10px;">Failed to load employees from HAU ERP.</td></tr>';
+            });
+    }
+
+    function resetErpSearch() {
+        ['erp_emp_code','erp_emp_name','erp_loc_id','erp_dept_id','erp_desig_id','erp_nature_id','erp_controlling_id','erp_city_id','erp_gender','erp_grade_pay'].forEach(function(id) {
+            var el = document.getElementById(id);
+            if (el) el.value = '';
+        });
+        document.getElementById('erpSearchStatus').textContent = '';
+        document.getElementById('erpResultsBody').innerHTML = '';
+        document.getElementById('erpResultsWrap').style.display = 'none';
+    }
+
+    function searchExternalStaff() {
+        var etId = document.getElementById('et_id').value;
+        var statusEl = document.getElementById('extSearchStatus');
+        var wrap = document.getElementById('extResultsWrap');
+        var tbody = document.getElementById('extResultsBody');
+        if (!etId) {
+            statusEl.textContent = 'Please select an Entrance Test first.';
+            return;
         }
+        var params = new URLSearchParams();
+        params.set('et_id', etId);
+        var dept = document.getElementById('ext_dept_filter').value;
+        var q = document.getElementById('ext_search_q').value.trim();
+        if (dept) params.set('department', dept);
+        if (q) params.set('q', q);
+
+        var curExId = document.getElementById('ex_staff_id').value;
+        statusEl.textContent = 'Loading external school staff...';
+        wrap.style.display = 'block';
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:10px;">Loading...</td></tr>';
+
+        fetch('/invigilator/api/external-staff?' + params.toString())
+            .then(function(r) { return r.json(); })
+            .then(function(res) {
+                var list = (res && res.staff) ? res.staff : [];
+                statusEl.textContent = list.length + ' external staff record(s) found for this ET.';
+                if (!list.length) {
+                    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:10px;color:#666;">No external staff found. Use "+ QUICK ADD" or upload via External Staff Master Excel.</td></tr>';
+                    return;
+                }
+                tbody.innerHTML = list.map(function(st, idx) {
+                    var bg = (idx % 2 === 1) ? '#F8F8F8' : 'White';
+                    var isSel = curExId && String(curExId) === String(st.id);
+                    var badge = st.assigned_info
+                        ? '<span style="background:#fff3cd;color:#856404;padding:2px 6px;border-radius:3px;font-size:10px;">' + _esc(st.assigned_info) + '</span>'
+                        : '<span style="background:#e8f5e9;color:#1b5e20;padding:2px 6px;border-radius:3px;font-size:10px;">Available</span>';
+                    return '<tr class="' + (isSel ? 'row-picked' : '') + '" style="background-color:' + bg + ';">' +
+                        '<td style="text-align:center;"><button type="button" class="btn-pick' + (isSel ? ' picked' : '') + '"' +
+                        ' data-exid="' + _esc(st.id) + '" data-name="' + _esc(st.name) + '"' +
+                        ' data-dept="' + _esc(st.department) + '" data-desig="' + _esc(st.designation) + '"' +
+                        ' data-contact="' + _esc(st.contact_no) + '" onclick="selectExternalBtn(this)">' + (isSel ? '✓ SELECTED' : 'SELECT') + '</button></td>' +
+                        '<td style="padding-left:5px;font-weight:600;">' + _esc(st.name) + '</td>' +
+                        '<td style="padding-left:5px;">' + _esc(st.department) + '</td>' +
+                        '<td style="padding-left:5px;">' + _esc(st.designation) + '</td>' +
+                        '<td style="padding-left:5px;">' + _esc(st.contact_no) + '</td>' +
+                        '<td style="text-align:center;">' + badge + '</td>' +
+                    '</tr>';
+                }).join('');
+            })
+            .catch(function() {
+                statusEl.textContent = 'Error loading external staff.';
+                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#c62828;padding:10px;">Failed to load external staff.</td></tr>';
+            });
+    }
+
+    function toggleQuickAddExt() {
+        var box = document.getElementById('quickAddExtBox');
+        box.style.display = (box.style.display === 'none' || !box.style.display) ? 'block' : 'none';
+    }
+
+    function quickAddExternalStaff() {
+        var etId = document.getElementById('et_id').value;
+        var name = document.getElementById('qa_ext_name').value.trim();
+        var dept = document.getElementById('qa_ext_dept').value.trim();
+        var desig = document.getElementById('qa_ext_desig').value.trim();
+        var contact = document.getElementById('qa_ext_contact').value.trim();
+        var msg = document.getElementById('qaExtMsg');
+        if (!etId) { msg.style.color = '#c62828'; msg.textContent = 'Select Entrance Test first.'; return; }
+        if (!name || !dept) { msg.style.color = '#c62828'; msg.textContent = 'Staff Name and School/Department are required.'; return; }
+
+        msg.style.color = '#0d47a1';
+        msg.textContent = 'Saving...';
+        fetch('/invigilator/api/external-staff/quick-add', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ et_id: etId, name: name, department: dept, designation: desig, contact_no: contact })
+        })
+        .then(function(r) { return r.json(); })
+        .then(function(res) {
+            if (!res || !res.success) {
+                msg.style.color = '#c62828';
+                msg.textContent = (res && res.error) ? res.error : 'Failed to save.';
+                return;
+            }
+            var st = res.staff;
+            document.getElementById('ex_staff_id').value = st.id;
+            document.getElementById('selected_emp_id').value = '';
+            document.getElementById('selected_emp_code').value = '';
+            document.getElementById('staff_name').value = st.name;
+            document.getElementById('department').value = st.department;
+            document.getElementById('designation').value = st.designation;
+            document.getElementById('contact_no').value = st.contact_no;
+            showSelectedBanner(_esc(st.name) + ' &mdash; ' + _esc(st.designation) + ', ' + _esc(st.department) + ' [External School Staff]');
+            msg.style.color = '#2e7d32';
+            msg.textContent = res.message || 'Added and selected!';
+            document.getElementById('qa_ext_name').value = '';
+            document.getElementById('qa_ext_desig').value = '';
+            document.getElementById('qa_ext_contact').value = '';
+            searchExternalStaff();
+        })
+        .catch(function() {
+            msg.style.color = '#c62828';
+            msg.textContent = 'Network error while saving external staff.';
+        });
+    }
+
+    function loadCenterRooms(centerId) {
+        var tbl = document.querySelector('.chkboxlist');
+        if (!tbl) return;
+        if (!centerId) {
+            tbl.innerHTML = '<tr><td><span style="color:#888;">No rooms available</span></td></tr>';
+            calcRooms();
+            return;
+        }
+        fetch('/invigilator/api/center-rooms/' + encodeURIComponent(centerId))
+            .then(function(r) { return r.json(); })
+            .then(function(res) {
+                var rooms = (res && res.rooms) ? res.rooms : [];
+                if (!rooms.length) {
+                    tbl.innerHTML = '<tr><td><span style="color:#888;">No rooms configured</span></td></tr>';
+                } else {
+                    tbl.innerHTML = rooms.map(function(rm) {
+                        return '<tr><td><input type="checkbox" name="room_ids" id="room_' + rm.id + '" value="' + rm.id + '" class="room-chk" onchange="calcRooms()">' +
+                               ' <label for="room_' + rm.id + '">' + _esc(rm.name) + '</label></td></tr>';
+                    }).join('');
+                }
+                calcRooms();
+            });
     }
 
     function calcRooms() {
@@ -489,37 +938,45 @@
         var lblT = document.getElementById('lblTotalRoom');
         var lblS = document.getElementById('lblSelectedRoom');
         var count = 0;
-        chks.forEach(function(c) {
-            if (c.checked) count++;
-        });
+        chks.forEach(function(c) { if (c.checked) count++; });
         lblT.innerText = chks.length;
         lblS.innerText = count;
-        calcAmount(count);
+        calcAmount();
     }
 
-    function calcAmount(roomCount) {
-        if (roomCount === undefined) {
-            var chks = document.querySelectorAll('.room-chk:checked');
-            roomCount = chks.length;
-        }
+    function calcAmount() {
         var rate = parseFloat(document.getElementById('rate').value) || 0;
-        document.getElementById('amount').value = rate.toFixed(2);
+        var remType = (document.getElementById('rem_type').value || '').toLowerCase();
+        var days = 1;
+        if (remType.indexOf('day') !== -1) {
+            var fDate = parseDateStr(document.getElementById('from_date').value);
+            var tDate = parseDateStr(document.getElementById('to_date').value);
+            if (fDate && tDate && tDate >= fDate) {
+                days = Math.round((tDate - fDate) / (1000 * 60 * 60 * 24)) + 1;
+            }
+        }
+        document.getElementById('amount').value = (rate * days).toFixed(2);
     }
 
     document.addEventListener('DOMContentLoaded', function() {
+        filterStaffCategories(false);
         toggleStaffMode();
         calcRooms();
-        
+        if (document.getElementById('staff_name').value.trim()) {
+            var isExt = document.getElementById('staff_mode_1').checked;
+            showSelectedBanner(_esc(document.getElementById('staff_name').value) + ' &mdash; ' + _esc(document.getElementById('designation').value) + ', ' + _esc(document.getElementById('department').value) + (isExt ? ' [External School Staff]' : ' [Internal HAU ERP]'));
+        }
+
         // AJAX Pagination for smooth transitions without scrolling
         $(document).on('click', '.pagination-container a', function(e) {
             e.preventDefault();
             var url = $(this).attr('href');
             $.get(url, function(data) {
                 var newGrid = $(data).find('#grid-container').html();
-                if(newGrid) {
+                if (newGrid) {
                     $('#grid-container').html(newGrid);
                 } else {
-                    window.location.href = url; // fallback
+                    window.location.href = url;
                 }
             });
         });

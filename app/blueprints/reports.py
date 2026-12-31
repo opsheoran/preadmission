@@ -1,7 +1,9 @@
 from flask import Blueprint, render_template, request, flash, make_response, jsonify
 from app import db
+from app.security import escape_html_cell, safe_download_filename
 from sqlalchemy import text
 from datetime import datetime
+import io
 
 reports_bp = Blueprint('reports', __name__, url_prefix='/reports')
 
@@ -18,7 +20,7 @@ def get_report_masters():
     colleges = safe_all(lambda: db.session.execute(text("SELECT Pk_CollegeID as id, CollegeName as name FROM PA_College_Mst ORDER BY CollegeName")).mappings().all(), [])
     specializations = safe_all(lambda: db.session.execute(text("SELECT Pk_SID as id, Specialization as name FROM PA_Specialization_mst ORDER BY Specialization")).mappings().all(), [])
     categories = safe_all(lambda: db.session.execute(text("SELECT Pk_StuCatId as id, Description as name FROM PA_StudentCategory_Mst ORDER BY Description")).mappings().all(), [])
-    religions = safe_all(lambda: db.session.execute(text("SELECT pk_religionid as id, description as name FROM Religion_Mst ORDER BY description")).mappings().all(), [])
+    religions = safe_all(lambda: db.session.execute(text("SELECT pk_religionid as id, religiontype as name FROM Religion_Mst ORDER BY religiontype")).mappings().all(), [])
     return sessions, degrees, colleges, specializations, categories, religions
 
 
@@ -152,11 +154,19 @@ def candidate_export():
 <style>.table-grid-view td,.table-grid-view th{border:1px solid #B0B0B0;padding:5px;font-family:Arial,sans-serif;font-size:11pt}.header-style th{background-color:#5D7B9D;color:white;font-weight:bold}</style></head><body>
 <table class="table-grid-view" cellspacing="1" cellpadding="1" rules="all" border="1" style="border:1px solid #B0B0B0;border-collapse:collapse">
 <tr class="header-style"><th>S.No.</th><th>Registration No.</th><th>Candidate Name</th><th>Father Name</th><th>College</th><th>Specialization</th><th>DOB</th><th>Dated</th><th>Mobile No.</th><th>Email</th><th>Degree</th><th>Status</th></tr>"""
+                rows_html = [html]
                 for i, row in enumerate(records, 1):
                     bg = "White" if i % 2 == 1 else "#F8F8F8"
-                    html += f'<tr style="background-color:{bg}"><td>{i}</td><td>{row["regno"] or ""}</td><td>{row["CandidateName"] or ""}</td><td>{row["FatherName"] or ""}</td><td>{row["College"] or ""}</td><td>{row["Specialization"] or ""}</td><td>{row["DOB"] or ""}</td><td>{row["Dated"] or ""}</td><td>{row["MobileNo"] or ""}</td><td>{row["Email"] or ""}</td><td>{row["Degree"] or ""}</td><td>{row["Status"] or ""}</td></tr>'
-                html += "</table></body></html>"
-                response = make_response(html)
+                    rows_html.append(
+                        f'<tr style="background-color:{bg}"><td>{i}</td><td>{escape_html_cell(row["regno"])}</td>'
+                        f'<td>{escape_html_cell(row["CandidateName"])}</td><td>{escape_html_cell(row["FatherName"])}</td>'
+                        f'<td>{escape_html_cell(row["College"])}</td><td>{escape_html_cell(row["Specialization"])}</td>'
+                        f'<td>{escape_html_cell(row["DOB"])}</td><td>{escape_html_cell(row["Dated"])}</td>'
+                        f'<td>{escape_html_cell(row["MobileNo"])}</td><td>{escape_html_cell(row["Email"])}</td>'
+                        f'<td>{escape_html_cell(row["Degree"])}</td><td>{escape_html_cell(row["Status"])}</td></tr>'
+                    )
+                rows_html.append("</table></body></html>")
+                response = make_response("".join(rows_html))
                 response.headers['Content-Type'] = 'application/vnd.ms-excel'
                 response.headers['Content-Disposition'] = 'attachment; filename=CandidateExport.xls'
                 return response
@@ -232,11 +242,15 @@ def candidate_dashboard():
         try:
             records = db.session.execute(text(query), params).mappings().all()
             if action == 'export':
-                html = "<table border='1'><tr><th>Degree</th><th>College</th><th>Specialization</th><th>Registered</th><th>Payment Success</th><th>Counselling Success</th></tr>"
+                rows_html = ["<table border='1'><tr><th>Degree</th><th>College</th><th>Specialization</th><th>Registered</th><th>Payment Success</th><th>Counselling Success</th></tr>"]
                 for r in records:
-                    html += f"<tr><td>{r.Degree or ''}</td><td>{r.College or ''}</td><td>{r.Specialization or ''}</td><td>{r.Registered}</td><td>{r.PaymentSuccess}</td><td>{r.CounsellingSuccess}</td></tr>"
-                html += "</table>"
-                response = make_response(html)
+                    rows_html.append(
+                        f"<tr><td>{escape_html_cell(r.Degree)}</td><td>{escape_html_cell(r.College)}</td>"
+                        f"<td>{escape_html_cell(r.Specialization)}</td><td>{escape_html_cell(r.Registered)}</td>"
+                        f"<td>{escape_html_cell(r.PaymentSuccess)}</td><td>{escape_html_cell(r.CounsellingSuccess)}</td></tr>"
+                    )
+                rows_html.append("</table>")
+                response = make_response("".join(rows_html))
                 response.headers['Content-Type'] = 'application/vnd.ms-excel'
                 response.headers['Content-Disposition'] = 'attachment; filename=DashboardReport.xls'
                 return response
@@ -248,18 +262,48 @@ def candidate_dashboard():
                            degrees=degrees, form_data=form_data, records=records)
 
 # ─── Room Availability ────────────────────────────────────────────────────────
+@reports_bp.route('/get-exam-centers', methods=['POST'])
+def get_exam_centers():
+    data = request.get_json(silent=True) or {}
+    session_id = data.get('session_id')
+    degree_id = data.get('degree_id')
+    if not session_id or str(session_id) == '0':
+        return jsonify({'success': True, 'centers': []})
+    params = {'session_id': session_id}
+    where = ["c.fk_SessionId = :session_id"]
+    if degree_id and str(degree_id) != '0':
+        where.append("c.fk_ETID IN (SELECT Fk_ETID FROM PAD_AdmitCard_Config WHERE Fk_DegreeId = :degree_id)")
+        params['degree_id'] = degree_id
+    rows = safe_all(lambda: db.session.execute(
+        text(f"SELECT c.pk_examCenterId as id, c.Name as name FROM PA_Exam_Center_Mst c WHERE {' AND '.join(where)} ORDER BY c.Name"),
+        params
+    ).mappings().all(), [])
+    return jsonify({'success': True, 'centers': [{'id': r['id'], 'name': r['name']} for r in rows]})
+
+
 @reports_bp.route('/room-availability', methods=['GET', 'POST'])
 def room_availability():
-    sessions, degrees, colleges, specializations, categories, religions = get_report_masters()
-    exam_centers = safe_all(lambda: db.session.execute(text("SELECT pk_examCenterId as id, Name as name, fk_SessionId as session_id, fk_ETID as et_id FROM PA_Exam_Center_Mst ORDER BY Name")).mappings().all(), [])
-
+    sessions = safe_all(lambda: db.session.execute(text("SELECT pk_sessionid as id, description as name FROM LUP_AcademicSession_Mst ORDER BY pk_sessionid DESC")).mappings().all(), [])
+    degrees = safe_all(lambda: db.session.execute(text("SELECT pk_degreeid as id, description as name FROM ACD_Degree_Mst WHERE active=1 ORDER BY description")).mappings().all(), [])
     form_data = {'session_id': '71', 'degree_id': '', 'exam_center_id': '0'}
+    if request.method == 'POST':
+        form_data.update(request.form)
+
+    ec_params = {}
+    ec_where = ""
+    if form_data.get('session_id') and form_data['session_id'] != '0':
+        ec_where = " WHERE fk_SessionId = :sid"
+        ec_params['sid'] = form_data['session_id']
+    exam_centers = safe_all(lambda: db.session.execute(
+        text(f"SELECT pk_examCenterId as id, Name as name, fk_SessionId as session_id, fk_ETID as et_id FROM PA_Exam_Center_Mst{ec_where} ORDER BY Name"),
+        ec_params
+    ).mappings().all(), [])
+
     records = []
     grand_total = 0
     max_rooms = 0
 
     if request.method == 'POST':
-        form_data.update(request.form)
         where_clauses = ["1=1"]
         params = {}
 
@@ -348,6 +392,19 @@ def candidate_dashboard_counselling():
             total_qualified = sum(r['TotalQualified'] for r in records)
             total_payments = sum(r['TotalPayments'] for r in records)
             total_revenue = sum(float(r['TotalRevenue'] or 0) for r in records)
+            if request.form.get('action') == 'export' and records:
+                rows_html = ["<table border='1'><tr><th>S.No.</th><th>Degree</th><th>Category</th><th>Total Qualified</th><th>Total Payments</th><th>Total Revenue (Rs.)</th></tr>"]
+                for i, r in enumerate(records, 1):
+                    rows_html.append(
+                        f"<tr><td>{i}</td><td>{escape_html_cell(r['Degree'])}</td><td>{escape_html_cell(r['Category'])}</td>"
+                        f"<td>{escape_html_cell(r['TotalQualified'])}</td><td>{escape_html_cell(r['TotalPayments'])}</td>"
+                        f"<td>{float(r['TotalRevenue'] or 0):.2f}</td></tr>"
+                    )
+                rows_html.append(f"<tr><td colspan='3'><b>TOTAL</b></td><td><b>{total_qualified}</b></td><td><b>{total_payments}</b></td><td><b>{total_revenue:.2f}</b></td></tr></table>")
+                resp = make_response("".join(rows_html))
+                resp.headers['Content-Type'] = 'application/vnd.ms-excel'
+                resp.headers['Content-Disposition'] = 'attachment; filename=CandidateDashboardCounselling.xls'
+                return resp
         except Exception as e:
             flash(f"Error: {e}", "error")
     return render_template('reports/candidate_dashboard_counselling.html',
@@ -358,7 +415,7 @@ def candidate_dashboard_counselling():
 # ─── Candidate Payment Reports ────────────────────────────────────────────────
 @reports_bp.route('/get-payment-dates', methods=['POST'])
 def get_payment_dates():
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     session_id = data.get('session_id')
     degree_id = data.get('degree_id')
     if session_id and degree_id:
@@ -378,6 +435,48 @@ def get_payment_dates():
             print("Error fetching dates:", e)
     return jsonify({'success': False})
 
+
+@reports_bp.route('/api/candidate-transactions/<reg_no>', methods=['GET'])
+def api_candidate_transactions(reg_no):
+    """On-demand AJAX transaction lookup for a single candidate (avoids dumping 34 MB into HTML)."""
+    clean_reg = (reg_no or '').strip()
+    if not clean_reg:
+        return jsonify({'success': False, 'transactions': []})
+    tran_sql = '''
+        SELECT
+            ISNULL(m.AdharNo, '') as UniqueId,
+            ISNULL(p.TransactionId, '') as TransactionId,
+            ISNULL(p.PaymentId, '') as PaymentId,
+            m.regno as RegistrationNo,
+            ISNULL(p.ResponseMessage, '') as ResponseMessage,
+            CAST(p.Amount AS DECIMAL(10,2)) as PaidAmount,
+            CONVERT(varchar, p.InitiateTime, 106) as Dated,
+            ISNULL(m.mobileno, '') as MobileNo,
+            ISNULL(p.PaymentStatus, 'Failed') as Status
+        FROM PA_Registration_Mst m
+        INNER JOIN (
+            SELECT Fk_regId, TransactionId, PaymentId, Amount, PaymentStatus, ResponseMessage, InitiateTime FROM PA_OnlinePayment_Detail
+            UNION ALL
+            SELECT Fk_regId, TransactionId, PaymentId, Amount, PaymentStatus, ResponseMessage, InitiateTime FROM PA_StudentGrievancesPayment_Detail
+        ) p ON m.pk_regid = p.Fk_regId
+        WHERE m.regno = :reg_no
+        ORDER BY p.InitiateTime DESC
+    '''
+    rows = safe_all(lambda: db.session.execute(text(tran_sql), {'reg_no': clean_reg}).mappings().all(), [])
+    data = [{
+        'UniqueId': r['UniqueId'] or '',
+        'TransactionId': r['TransactionId'] or '',
+        'PaymentId': r['PaymentId'] or '',
+        'RegistrationNo': r['RegistrationNo'] or '',
+        'ResponseMessage': r['ResponseMessage'] or '',
+        'PaidAmount': float(r['PaidAmount'] or 0),
+        'Dated': r['Dated'] or '',
+        'MobileNo': r['MobileNo'] or '',
+        'Status': r['Status'] or '',
+    } for r in rows]
+    return jsonify({'success': True, 'transactions': data})
+
+
 @reports_bp.route('/candidate-payment-reports', methods=['GET', 'POST'])
 def candidate_payment_reports():
     sessions, degrees, colleges, specializations, categories, religions = get_report_masters()
@@ -389,6 +488,7 @@ def candidate_payment_reports():
     }
     candidates = []
     transactions = []
+    total_candidates = 0
 
     if request.method == 'POST':
         form_data.update(request.form)
@@ -431,27 +531,22 @@ def candidate_payment_reports():
         if form_data['from_date']:
             try:
                 dt = datetime.strptime(form_data['from_date'], "%d/%m/%Y")
-                where_clauses.append(f"CAST(p.InitiateTime AS DATE) >= '{dt.strftime('%Y-%m-%d')}'")
-            except: pass
+                where_clauses.append("CAST(p.InitiateTime AS DATE) >= :from_date")
+                params['from_date'] = dt.strftime('%Y-%m-%d')
+            except Exception:
+                pass
         if form_data['to_date']:
             try:
                 dt = datetime.strptime(form_data['to_date'], "%d/%m/%Y")
-                where_clauses.append(f"CAST(p.InitiateTime AS DATE) <= '{dt.strftime('%Y-%m-%d')}'")
-            except: pass
+                where_clauses.append("CAST(p.InitiateTime AS DATE) <= :to_date")
+                params['to_date'] = dt.strftime('%Y-%m-%d')
+            except Exception:
+                pass
 
         where_str = " AND ".join(where_clauses)
+        top_clause = "" if action == 'export' else "TOP 500 "
 
-        cand_query = f'''
-            SELECT DISTINCT
-                m.regno,
-                (ISNULL(m.s_name, '') + ' ' + ISNULL(m.s_surname, '')) as CandidateName,
-                ISNULL(m.f_name, '') as FatherName,
-                ISNULL(s.Specialization, '') as Specialization,
-                ISNULL(cat.Description, 'GENERAL') as Category,
-                ISNULL(m.mobileno, '') as Mobile,
-                ISNULL(m.rollno, '') as RollNo,
-                CASE WHEN m.IsWard = 1 THEN 'Yes' ELSE 'No' END as InService,
-                ISNULL(CAST(p.Amount AS DECIMAL(10,2)), 0) as Amount
+        cand_from = f'''
             FROM PA_Registration_Mst m
             INNER JOIN (
                 SELECT Fk_regId, Amount, PaymentStatus, InitiateTime FROM PA_OnlinePayment_Detail
@@ -462,46 +557,104 @@ def candidate_payment_reports():
             LEFT JOIN PA_Specialization_mst s ON m.fk_SId = s.Pk_SID
             LEFT JOIN PA_StudentCategory_Mst cat ON m.fk_stucatid_cast = cat.Pk_StuCatId
             WHERE {where_str}
+        '''
+
+        cand_query = f'''
+            SELECT DISTINCT {top_clause}
+                m.regno,
+                (ISNULL(m.s_name, '') + ' ' + ISNULL(m.s_surname, '')) as CandidateName,
+                ISNULL(m.f_name, '') as FatherName,
+                ISNULL(s.Specialization, '') as Specialization,
+                ISNULL(cat.Description, 'GENERAL') as Category,
+                ISNULL(m.mobileno, '') as Mobile,
+                ISNULL(m.rollno, '') as RollNo,
+                CASE WHEN m.IsWard = 1 THEN 'Yes' ELSE 'No' END as InService,
+                ISNULL(CAST(p.Amount AS DECIMAL(10,2)), 0) as Amount
+            {cand_from}
             ORDER BY CandidateName ASC
         '''
 
-        tran_query = f'''
-            SELECT
-                ISNULL(m.AdharNo, '') as UniqueId,
-                ISNULL(p.TransactionId, '') as TransactionId,
-                ISNULL(p.PaymentId, '') as PaymentId,
-                m.regno as RegistrationNo,
-                ISNULL(p.ResponseMessage, '') as ResponseMessage,
-                CAST(p.Amount AS DECIMAL(10,2)) as PaidAmount,
-                CONVERT(varchar, p.InitiateTime, 106) as Dated,
-                ISNULL(m.mobileno, '') as MobileNo,
-                ISNULL(p.PaymentStatus, 'Failed') as Status
-            FROM PA_Registration_Mst m
-            INNER JOIN (
-                SELECT Fk_regId, TransactionId, PaymentId, Amount, PaymentStatus, ResponseMessage, InitiateTime FROM PA_OnlinePayment_Detail
-                UNION ALL
-                SELECT Fk_regId, TransactionId, PaymentId, Amount, PaymentStatus, ResponseMessage, InitiateTime FROM PA_StudentGrievancesPayment_Detail
-            ) p ON m.pk_regid = p.Fk_regId
-            LEFT JOIN PA_College_Mst c ON m.fk_CollegID = c.Pk_CollegeID
-            LEFT JOIN PA_Specialization_mst s ON m.fk_SId = s.Pk_SID
-            WHERE {where_str}
-            ORDER BY m.regno ASC
-        '''
-
         try:
-            candidates = db.session.execute(text(cand_query), params).mappings().all()
-            transactions = db.session.execute(text(tran_query), params).mappings().all()
-
-            if action == 'export' and (candidates or transactions):
+            if action == 'export':
                 if form_data['report_type'] == '0':
-                    html = "<table border='1'><tr><th>UniqueId</th><th>TransactionId</th><th>Payment Id</th><th>Registration No.</th><th>Response Message</th><th>Paid Amount</th><th>Dated</th><th>Mobile No.</th></tr>"
+                    tran_query = f'''
+                        SELECT
+                            ISNULL(m.AdharNo, '') as UniqueId,
+                            ISNULL(p.TransactionId, '') as TransactionId,
+                            ISNULL(p.PaymentId, '') as PaymentId,
+                            m.regno as RegistrationNo,
+                            ISNULL(p.ResponseMessage, '') as ResponseMessage,
+                            CAST(p.Amount AS DECIMAL(10,2)) as PaidAmount,
+                            CONVERT(varchar, p.InitiateTime, 106) as Dated,
+                            ISNULL(m.mobileno, '') as MobileNo,
+                            ISNULL(p.PaymentStatus, 'Failed') as Status
+                        FROM PA_Registration_Mst m
+                        INNER JOIN (
+                            SELECT Fk_regId, TransactionId, PaymentId, Amount, PaymentStatus, ResponseMessage, InitiateTime FROM PA_OnlinePayment_Detail
+                            UNION ALL
+                            SELECT Fk_regId, TransactionId, PaymentId, Amount, PaymentStatus, ResponseMessage, InitiateTime FROM PA_StudentGrievancesPayment_Detail
+                        ) p ON m.pk_regid = p.Fk_regId
+                        LEFT JOIN PA_College_Mst c ON m.fk_CollegID = c.Pk_CollegeID
+                        LEFT JOIN PA_Specialization_mst s ON m.fk_SId = s.Pk_SID
+                        WHERE {where_str}
+                        ORDER BY m.regno ASC
+                    '''
+                    transactions = db.session.execute(text(tran_query), params).mappings().all()
+                    rows_html = [
+                        "<table border='1'><tr><th>UniqueId</th><th>TransactionId</th><th>Payment Id</th>"
+                        "<th>Registration No.</th><th>Response Message</th><th>Paid Amount</th><th>Dated</th><th>Mobile No.</th></tr>"
+                    ]
                     for r in transactions:
-                        html += f"<tr><td>{r.UniqueId or ''}</td><td>{r.TransactionId or ''}</td><td>{r.PaymentId or ''}</td><td>{r.RegistrationNo or ''}</td><td>{r.ResponseMessage or ''}</td><td>{r.PaidAmount or ''}</td><td>{r.Dated or ''}</td><td>{r.MobileNo or ''}</td></tr>"
-                    html += "</table>"
-                    response = make_response(html)
+                        rows_html.append(
+                            f"<tr><td>{escape_html_cell(r.UniqueId)}</td><td>{escape_html_cell(r.TransactionId)}</td>"
+                            f"<td>{escape_html_cell(r.PaymentId)}</td><td>{escape_html_cell(r.RegistrationNo)}</td>"
+                            f"<td>{escape_html_cell(r.ResponseMessage)}</td><td>{escape_html_cell(r.PaidAmount)}</td>"
+                            f"<td>{escape_html_cell(r.Dated)}</td><td>{escape_html_cell(r.MobileNo)}</td></tr>"
+                        )
+                    rows_html.append("</table>")
+                    response = make_response("".join(rows_html))
                     response.headers['Content-Type'] = 'application/vnd.ms-excel'
                     response.headers['Content-Disposition'] = 'attachment; filename=CandidateTransactions.xls'
                     return response
+                else:
+                    # PDF summary export (Report Type == '1')
+                    from reportlab.lib.pagesizes import A4, landscape
+                    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+                    from reportlab.lib.styles import getSampleStyleSheet
+                    from reportlab.lib import colors
+                    all_cands = db.session.execute(text(cand_query), params).mappings().all()
+                    pdf_buf = io.BytesIO()
+                    doc = SimpleDocTemplate(pdf_buf, pagesize=landscape(A4), leftMargin=20, rightMargin=20, topMargin=25, bottomMargin=25)
+                    styles = getSampleStyleSheet()
+                    els = [
+                        Paragraph("<b>CCS Haryana Agricultural University - Candidate Payment Report</b>", styles['Title']),
+                        Spacer(1, 8),
+                    ]
+                    tbl_data = [['S.No.', 'Reg No.', 'Candidate Name', 'Father Name', 'Specialization', 'Category', 'Mobile', 'Roll No.', 'Amount']]
+                    for idx, r in enumerate(all_cands[:2000], 1):
+                        tbl_data.append([
+                            str(idx), str(r.regno or ''), str(r.CandidateName or '')[:32],
+                            str(r.FatherName or '')[:26], str(r.Specialization or '')[:28],
+                            str(r.Category or '')[:14], str(r.Mobile or ''), str(r.RollNo or ''), str(r.Amount or 0)
+                        ])
+                    tbl = Table(tbl_data, repeatRows=1)
+                    tbl.setStyle(TableStyle([
+                        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#2B547E')),
+                        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+                        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                        ('FONTSIZE', (0, 0), (-1, -1), 7.5),
+                        ('GRID', (0, 0), (-1, -1), 0.3, colors.grey),
+                        ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#F7F9FC')]),
+                    ]))
+                    els.append(tbl)
+                    doc.build(els)
+                    response = make_response(pdf_buf.getvalue())
+                    response.headers['Content-Type'] = 'application/pdf'
+                    response.headers['Content-Disposition'] = 'attachment; filename=CandidatePaymentReport.pdf'
+                    return response
+            else:
+                total_candidates = db.session.execute(text(f"SELECT COUNT(DISTINCT m.regno) {cand_from}"), params).scalar() or 0
+                candidates = db.session.execute(text(cand_query), params).mappings().all()
         except Exception as e:
             flash(f"Error: {e}", "error")
 
@@ -509,7 +662,8 @@ def candidate_payment_reports():
                            sessions=sessions, degrees=degrees, colleges=colleges,
                            specializations=specializations, categories=categories,
                            religions=religions, form_data=form_data,
-                           candidates=candidates, transactions=transactions)
+                           candidates=candidates, transactions=transactions,
+                           total_candidates=total_candidates)
 
 # ─── Candidate Payment Reports (Counselling) ─────────────────────────────────
 @reports_bp.route('/candidate-payment-reports-counselling', methods=['GET', 'POST'])
@@ -550,6 +704,9 @@ def candidate_payment_reports_counselling():
         if form_data['reg_no']:
             where_clauses.append("m.regno = :reg_no")
             params['reg_no'] = form_data['reg_no']
+        if form_data['college_id'] and form_data['college_id'] != '0':
+            where_clauses.append("c.Pk_CollegeID = :college_id")
+            params['college_id'] = form_data['college_id']
         if form_data['specialization_id'] and form_data['specialization_id'] != '0':
             where_clauses.append("m.fk_SId = :spec_id")
             params['spec_id'] = form_data['specialization_id']
@@ -567,8 +724,9 @@ def candidate_payment_reports_counselling():
             except: pass
 
         where_str = " AND ".join(where_clauses)
+        top_clause = "" if action == 'export' else "TOP 500 "
         query = f'''
-            SELECT
+            SELECT {top_clause}
                 m.regno,
                 (ISNULL(m.s_name,'') + ' ' + ISNULL(m.s_surname,'')) as CandidateName,
                 ISNULL(m.f_name,'') as FatherName,
@@ -592,11 +750,16 @@ def candidate_payment_reports_counselling():
         try:
             records = db.session.execute(text(query), params).mappings().all()
             if action == 'export' and records:
-                html = "<table border='1'><tr><th>S.No.</th><th>Reg No.</th><th>Candidate Name</th><th>Father Name</th><th>Specialization</th><th>Category</th><th>Mobile</th><th>Roll No.</th><th>In Service</th><th>Amount</th></tr>"
+                rows_html = ["<table border='1'><tr><th>S.No.</th><th>Reg No.</th><th>Candidate Name</th><th>Father Name</th><th>Specialization</th><th>Category</th><th>Mobile</th><th>Roll No.</th><th>In Service</th><th>Amount</th></tr>"]
                 for i, r in enumerate(records, 1):
-                    html += f"<tr><td>{i}</td><td>{r.regno or ''}</td><td>{r.CandidateName or ''}</td><td>{r.FatherName or ''}</td><td>{r.Specialization or ''}</td><td>{r.Category or ''}</td><td>{r.Mobile or ''}</td><td>{r.RollNo or ''}</td><td>{r.InService or ''}</td><td>{r.Amount or ''}</td></tr>"
-                html += "</table>"
-                response = make_response(html)
+                    rows_html.append(
+                        f"<tr><td>{i}</td><td>{escape_html_cell(r.regno)}</td><td>{escape_html_cell(r.CandidateName)}</td>"
+                        f"<td>{escape_html_cell(r.FatherName)}</td><td>{escape_html_cell(r.Specialization)}</td>"
+                        f"<td>{escape_html_cell(r.Category)}</td><td>{escape_html_cell(r.Mobile)}</td>"
+                        f"<td>{escape_html_cell(r.RollNo)}</td><td>{escape_html_cell(r.InService)}</td><td>{escape_html_cell(r.Amount)}</td></tr>"
+                    )
+                rows_html.append("</table>")
+                response = make_response("".join(rows_html))
                 response.headers['Content-Type'] = 'application/vnd.ms-excel'
                 response.headers['Content-Disposition'] = 'attachment; filename=CounsellingPayments.xls'
                 return response
@@ -637,23 +800,48 @@ def candidate_list_counselling():
                 ISNULL(mt.ObtainMarks, 0) as ObtainMarks,
                 ISNULL(mt.OverAllRank, 0) as overallR,
                 ISNULL(mt.AllottedCategory,'') as AllottedCategory,
-                c.CollegeName as AllottedCollegeName,
-                mt.AllottedSpecialisation
+                COALESCE(sc.collegename, pc.CollegeName, '') as AllottedCollegeName,
+                mt.AllottedSpecialisation,
+                ISNULL(eq.LastQualDegree, '') as LastQualDegree,
+                ISNULL(eq.MaxMarks, '') as MaxMarks,
+                ISNULL(eq.OGPA, '') as OGPA,
+                COALESCE(NULLIF(eq.CalcPct, ''), CAST(ISNULL(mt.LastQualifyingPer, 0) AS VARCHAR(30))) as CalcPct,
+                ISNULL(eq.InputPct, '') as InputPct
             FROM PA_Registration_Mst m
             LEFT JOIN PA_StudentCategory_Mst cat ON m.fk_stucatid_cast = cat.Pk_StuCatId
             LEFT JOIN PA_Merit_Trn mt ON mt.fk_regid = m.pk_regid
-            LEFT JOIN PA_College_Mst c ON mt.fk_allotedcollegeid = c.Pk_CollegeID
+            LEFT JOIN SMS_College_Mst sc ON mt.fk_allotedcollegeid = sc.pk_collegeid
+            LEFT JOIN PA_College_Mst pc ON mt.Fk_CollegeID = pc.Pk_CollegeID
+            LEFT JOIN (
+                SELECT e.fk_regid,
+                       CAST(e.MaxMark AS VARCHAR(30)) as MaxMarks,
+                       CAST(e.ObtOrOGPA AS VARCHAR(30)) as OGPA,
+                       CAST(e.CalculatePercentage AS VARCHAR(30)) as CalcPct,
+                       CAST(e.Percentage AS VARCHAR(30)) as InputPct,
+                       COALESCE(NULLIF(LTRIM(RTRIM(pe.Description)), ''), NULLIF(LTRIM(RTRIM(e.ExamType)), ''), e.Other_board_Univ, '') as LastQualDegree,
+                       ROW_NUMBER() OVER (PARTITION BY e.fk_regid ORDER BY e.fk_EID DESC, e.Pk_EQID DESC) as rn
+                FROM ACD_EducationQualification_Details e
+                LEFT JOIN PA_PreviousExam_Mst pe ON e.fk_EID = pe.Pk_PrevExamId
+            ) eq ON eq.fk_regid = m.pk_regid AND eq.rn = 1
             WHERE {where_str}
             ORDER BY CandidateName ASC
         '''
         try:
             records = db.session.execute(text(query), params).mappings().all()
             if action == 'export' and records:
-                html = "<table border='1'><tr><th>regno</th><th>rollno</th><th>Name</th><th>Father Name</th><th>Category</th><th>Marks</th><th>Rank</th><th>Allotted College</th><th>Allotted Specialization</th></tr>"
+                rows_html = ["<table border='1'><tr><th>regno</th><th>rollno</th><th>s_name</th><th>f_name</th><th>Category</th><th>ObtainMarks</th><th>overallR</th><th>Last Qualifying Degree</th><th>Max Marks</th><th>OGPA</th><th>Calculated Percentage</th><th>Input Percentage</th><th>Allotted College</th><th>Allotted Specialization</th></tr>"]
                 for r in records:
-                    html += f"<tr><td>{r.regno or ''}</td><td>{r.rollno or ''}</td><td>{r.CandidateName or ''}</td><td>{r.FatherName or ''}</td><td>{r.Category or ''}</td><td>{r.ObtainMarks or ''}</td><td>{r.overallR or ''}</td><td>{r.AllottedCollegeName or ''}</td><td>{r.AllottedSpecialisation or ''}</td></tr>"
-                html += "</table>"
-                response = make_response(html)
+                    rows_html.append(
+                        f"<tr><td>{escape_html_cell(r.regno)}</td><td>{escape_html_cell(r.rollno)}</td>"
+                        f"<td>{escape_html_cell(r.CandidateName)}</td><td>{escape_html_cell(r.FatherName)}</td>"
+                        f"<td>{escape_html_cell(r.Category)}</td><td>{escape_html_cell(r.ObtainMarks)}</td>"
+                        f"<td>{escape_html_cell(r.overallR)}</td><td>{escape_html_cell(r.LastQualDegree)}</td>"
+                        f"<td>{escape_html_cell(r.MaxMarks)}</td><td>{escape_html_cell(r.OGPA)}</td>"
+                        f"<td>{escape_html_cell(r.CalcPct)}</td><td>{escape_html_cell(r.InputPct)}</td>"
+                        f"<td>{escape_html_cell(r.AllottedCollegeName)}</td><td>{escape_html_cell(r.AllottedSpecialisation)}</td></tr>"
+                    )
+                rows_html.append("</table>")
+                response = make_response("".join(rows_html))
                 response.headers['Content-Type'] = 'application/vnd.ms-excel'
                 response.headers['Content-Disposition'] = 'attachment; filename=CandidateList.xls'
                 return response
@@ -794,6 +982,32 @@ def candidate_eligible_specialization_report():
         '''
         try:
             records = db.session.execute(text(query), params).mappings().all()
+            action = request.form.get('action', 'search')
+            if action in ('print_report', 'degree_map_print') and records:
+                from reportlab.lib.pagesizes import A4, landscape
+                from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+                from reportlab.lib.styles import getSampleStyleSheet
+                from reportlab.lib import colors
+                pdf_buf = io.BytesIO()
+                doc = SimpleDocTemplate(pdf_buf, pagesize=landscape(A4), leftMargin=24, rightMargin=24, topMargin=25, bottomMargin=25)
+                styles = getSampleStyleSheet()
+                title = "Degree Specialization Mapping Report" if action == 'degree_map_print' else "Candidate Eligible Specialization Report"
+                els = [Paragraph(f"<b>CCS Haryana Agricultural University - {title}</b>", styles['Title']), Spacer(1, 8)]
+                tbl_data = [['S.No.', 'Degree', 'College', 'Specialization', 'Total Seats', 'Registered', 'Paid']]
+                for i, r in enumerate(records, 1):
+                    tbl_data.append([str(i), str(r.Degree or ''), str(r.College or ''), str(r.Specialization or ''), str(r.TotalSeats or 0), str(r.RegisteredCandidates or 0), str(r.PaidCandidates or 0)])
+                t = Table(tbl_data, repeatRows=1)
+                t.setStyle(TableStyle([
+                    ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#2B547E')), ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+                    ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, -1), 8),
+                    ('GRID', (0, 0), (-1, -1), 0.4, colors.grey), ('ALIGN', (0, 0), (0, -1), 'CENTER'), ('ALIGN', (4, 0), (-1, -1), 'CENTER'),
+                ]))
+                els.append(t)
+                doc.build(els)
+                resp = make_response(pdf_buf.getvalue())
+                resp.headers['Content-Type'] = 'application/pdf'
+                resp.headers['Content-Disposition'] = f'inline; filename="{action}.pdf"'
+                return resp
         except Exception as e:
             flash(f"Error: {e}", "error")
     return render_template('reports/candidate_eligible_specialization.html',
@@ -830,25 +1044,31 @@ def ex_student_report():
                 ISNULL(cat.Description,'GENERAL') as Category,
                 ISNULL(m.mobileno,'') as Mobile,
                 mt.AllottedSpecialisation as Specialization,
-                c.CollegeName as College,
+                COALESCE(sc.collegename, pc.CollegeName, '') as College,
                 'Admitted' as Status
             FROM PA_Admission_Trn t
             INNER JOIN PA_Registration_Mst m ON t.fk_regid = m.pk_regid
             LEFT JOIN ACD_Degree_Mst d ON m.fk_dtypeid = d.pk_degreeid
             LEFT JOIN PA_StudentCategory_Mst cat ON m.fk_stucatid_cast = cat.Pk_StuCatId
             LEFT JOIN PA_Merit_Trn mt ON mt.fk_regid = m.pk_regid
-            LEFT JOIN PA_College_Mst c ON mt.fk_allotedcollegeid = c.Pk_CollegeID
+            LEFT JOIN SMS_College_Mst sc ON mt.fk_allotedcollegeid = sc.pk_collegeid
+            LEFT JOIN PA_College_Mst pc ON mt.Fk_CollegeID = pc.Pk_CollegeID
             WHERE {where_str}
             ORDER BY CandidateName ASC
         '''
         try:
             records = db.session.execute(text(query), params).mappings().all()
             if action == 'export' and records:
-                html = "<table border='1'><tr><th>S.No.</th><th>Reg No.</th><th>Name</th><th>Father Name</th><th>Degree</th><th>Category</th><th>Specialization</th><th>College</th><th>Mobile</th><th>Status</th></tr>"
+                rows_html = ["<table border='1'><tr><th>S.No.</th><th>Reg No.</th><th>Name</th><th>Father Name</th><th>Degree</th><th>Category</th><th>Specialization</th><th>College</th><th>Mobile</th><th>Status</th></tr>"]
                 for i, r in enumerate(records, 1):
-                    html += f"<tr><td>{i}</td><td>{r.regno or ''}</td><td>{r.CandidateName or ''}</td><td>{r.FatherName or ''}</td><td>{r.Degree or ''}</td><td>{r.Category or ''}</td><td>{r.Specialization or ''}</td><td>{r.College or ''}</td><td>{r.Mobile or ''}</td><td>{r.Status or ''}</td></tr>"
-                html += "</table>"
-                response = make_response(html)
+                    rows_html.append(
+                        f"<tr><td>{i}</td><td>{escape_html_cell(r.regno)}</td><td>{escape_html_cell(r.CandidateName)}</td>"
+                        f"<td>{escape_html_cell(r.FatherName)}</td><td>{escape_html_cell(r.Degree)}</td>"
+                        f"<td>{escape_html_cell(r.Category)}</td><td>{escape_html_cell(r.Specialization)}</td>"
+                        f"<td>{escape_html_cell(r.College)}</td><td>{escape_html_cell(r.Mobile)}</td><td>{escape_html_cell(r.Status)}</td></tr>"
+                    )
+                rows_html.append("</table>")
+                response = make_response("".join(rows_html))
                 response.headers['Content-Type'] = 'application/vnd.ms-excel'
                 response.headers['Content-Disposition'] = 'attachment; filename=ExStudentReport.xls'
                 return response
@@ -870,39 +1090,65 @@ def last_cutoff_report():
         where_clauses = ["mt.AllottedCategory IS NOT NULL"]
         params = {}
         if form_data['session_id'] and form_data['session_id'] != '0':
-            where_clauses.append("m.fk_sessionid = :session_id")
+            where_clauses.append("mm.Fk_SessionID = :session_id")
             params['session_id'] = form_data['session_id']
         if form_data['degree_id'] and form_data['degree_id'] != '0':
-            where_clauses.append("m.fk_dtypeid = :degree_id")
+            where_clauses.append("mm.Fk_DegreeID = :degree_id")
             params['degree_id'] = form_data['degree_id']
         if form_data['college_id'] and form_data['college_id'] != '0':
-            where_clauses.append("mt.fk_allotedcollegeid = :college_id")
+            where_clauses.append("mt.Fk_CollegeID = :college_id")
             params['college_id'] = form_data['college_id']
-        # cutoff round filter: WithdrawalCutoff = 0 means active (not withdrawn), use it to filter
-        # A cutoff value represents the merit list generation round
-        try:
-            cutoff_val = int(form_data.get('cutoff', 1))
-            where_clauses.append("mt.WithdrawalCutoff <= :cutoff_val")
-            params['cutoff_val'] = cutoff_val
-        except: pass
+        if form_data.get('cutoff') and str(form_data.get('cutoff')) != '0':
+            try:
+                cutoff_val = int(form_data.get('cutoff'))
+                where_clauses.append("mm.CutOff = :cutoff_val")
+                params['cutoff_val'] = cutoff_val
+            except Exception:
+                pass
         where_str = " AND ".join(where_clauses)
         query = f'''
             SELECT
-                c.CollegeName,
+                COALESCE(sc.collegename, pc.CollegeName, '') as CollegeName,
                 mt.AllottedSpecialisation as Specialization,
                 mt.AllottedCategory as Category,
                 MIN(mt.OverAllRank) as OpeningRank,
                 MAX(mt.OverAllRank) as ClosingRank,
                 COUNT(*) as TotalAllotted
             FROM PA_Merit_Trn mt
+            INNER JOIN PA_Merit_Mst mm ON mt.Fk_MeritID = mm.Pk_MeritID
             INNER JOIN PA_Registration_Mst m ON mt.fk_regid = m.pk_regid
-            LEFT JOIN PA_College_Mst c ON mt.fk_allotedcollegeid = c.Pk_CollegeID
+            LEFT JOIN SMS_College_Mst sc ON mt.fk_allotedcollegeid = sc.pk_collegeid
+            LEFT JOIN PA_College_Mst pc ON mt.Fk_CollegeID = pc.Pk_CollegeID
             WHERE {where_str}
-            GROUP BY c.CollegeName, mt.AllottedSpecialisation, mt.AllottedCategory
-            ORDER BY c.CollegeName, mt.AllottedSpecialisation, mt.AllottedCategory
+            GROUP BY COALESCE(sc.collegename, pc.CollegeName, ''), mt.AllottedSpecialisation, mt.AllottedCategory
+            ORDER BY CollegeName, mt.AllottedSpecialisation, mt.AllottedCategory
         '''
         try:
             records = db.session.execute(text(query), params).mappings().all()
+            if request.form.get('action') == 'print' and records:
+                from reportlab.lib.pagesizes import A4, landscape
+                from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+                from reportlab.lib.styles import getSampleStyleSheet
+                from reportlab.lib import colors
+                pdf_buf = io.BytesIO()
+                doc = SimpleDocTemplate(pdf_buf, pagesize=landscape(A4), leftMargin=24, rightMargin=24, topMargin=25, bottomMargin=25)
+                styles = getSampleStyleSheet()
+                els = [Paragraph(f"<b>CCS Haryana Agricultural University - Last Cutoff Report (Cutoff {form_data.get('cutoff', '')})</b>", styles['Title']), Spacer(1, 8)]
+                tbl_data = [['S.No.', 'College Name', 'Specialization', 'Category', 'Opening Rank', 'Closing Rank', 'Total Allotted']]
+                for i, r in enumerate(records, 1):
+                    tbl_data.append([str(i), str(r.CollegeName or ''), str(r.Specialization or ''), str(r.Category or ''), str(r.OpeningRank or ''), str(r.ClosingRank or ''), str(r.TotalAllotted or 0)])
+                t = Table(tbl_data, repeatRows=1)
+                t.setStyle(TableStyle([
+                    ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#2B547E')), ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+                    ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'), ('FONTSIZE', (0, 0), (-1, -1), 8.5),
+                    ('GRID', (0, 0), (-1, -1), 0.4, colors.grey), ('ALIGN', (0, 0), (0, -1), 'CENTER'), ('ALIGN', (4, 0), (-1, -1), 'CENTER'),
+                ]))
+                els.append(t)
+                doc.build(els)
+                resp = make_response(pdf_buf.getvalue())
+                resp.headers['Content-Type'] = 'application/pdf'
+                resp.headers['Content-Disposition'] = 'inline; filename="Last_Cutoff_Report.pdf"'
+                return resp
         except Exception as e:
             flash(f"Error: {e}", "error")
     return render_template('reports/last_cutoff_report.html',
@@ -945,11 +1191,15 @@ def additional_fee_details():
         try:
             records = db.session.execute(text(query), params).mappings().all()
             if action == 'export' and records:
-                html = "<table border='1'><tr><th>S.No.</th><th>Reg No.</th><th>Candidate Name</th><th>Degree</th><th>Additional Fee</th><th>From Date</th><th>To Date</th></tr>"
+                rows_html = ["<table border='1'><tr><th>S.No.</th><th>Reg No.</th><th>Candidate Name</th><th>Degree</th><th>Additional Fee</th><th>From Date</th><th>To Date</th></tr>"]
                 for i, r in enumerate(records, 1):
-                    html += f"<tr><td>{i}</td><td>{r.regno or ''}</td><td>{r.CandidateName or ''}</td><td>{r.Degree or ''}</td><td>{r.AdditionalFee or ''}</td><td>{r.FromDate or ''}</td><td>{r.ToDate or ''}</td></tr>"
-                html += "</table>"
-                response = make_response(html)
+                    rows_html.append(
+                        f"<tr><td>{i}</td><td>{escape_html_cell(r.regno)}</td><td>{escape_html_cell(r.CandidateName)}</td>"
+                        f"<td>{escape_html_cell(r.Degree)}</td><td>{escape_html_cell(r.AdditionalFee)}</td>"
+                        f"<td>{escape_html_cell(r.FromDate)}</td><td>{escape_html_cell(r.ToDate)}</td></tr>"
+                    )
+                rows_html.append("</table>")
+                response = make_response("".join(rows_html))
                 response.headers['Content-Type'] = 'application/vnd.ms-excel'
                 response.headers['Content-Disposition'] = 'attachment; filename=AdditionalFeeDetails.xls'
                 return response
@@ -972,6 +1222,24 @@ def modify_personal_information_request():
 
     if request.method == 'POST':
         form_data.update(request.form)
+        action = request.form.get('action', 'search')
+        if action == 'process':
+            approve_ids = [int(x) for x in request.form.getlist('approve_ids') if str(x).isdigit()]
+            if approve_ids:
+                try:
+                    for mid in approve_ids:
+                        db.session.execute(
+                            text("UPDATE PA_ModifedPersonalInfo_mst SET IsModify = 1, Agree = 1 WHERE Pk_MId = :mid"),
+                            {'mid': mid},
+                        )
+                    db.session.commit()
+                    flash(f"Approved and processed {len(approve_ids)} personal info modification request(s).", "success")
+                except Exception as e:
+                    db.session.rollback()
+                    flash(f"Error processing requests: {e}", "error")
+            else:
+                flash("Please select at least one request to process.", "warning")
+
         where_clauses = ["1=1"]
         params = {}
         if form_data['session_id'] and form_data['session_id'] != '0':
@@ -986,12 +1254,14 @@ def modify_personal_information_request():
         where_str = " AND ".join(where_clauses)
         query = f'''
             SELECT
+                mod.Pk_MId as mod_id,
                 m.regno,
                 (ISNULL(m.s_name,'') + ' ' + ISNULL(m.s_surname,'')) as CandidateName,
                 d.description as Degree,
                 pi.Description as InfoType,
                 ISNULL(mod.Old_Value,'') as OldValue,
                 ISNULL(mod.New_Value,'') as NewValue,
+                ISNULL(mod.IsModify, 0) as IsModify,
                 CASE
                     WHEN mod.IsModify = 1 THEN 'Approved'
                     WHEN mod.Agree = 1 THEN 'Pending Approval'
@@ -1007,6 +1277,20 @@ def modify_personal_information_request():
         '''
         try:
             records = db.session.execute(text(query), params).mappings().all()
+            if action == 'export' and records:
+                rows_html = ["<table border='1'><tr><th>S.No.</th><th>Registration No.</th><th>Candidate Name</th><th>Degree</th><th>Description</th><th>Old Value</th><th>New Value</th><th>Status</th><th>Request Date</th></tr>"]
+                for i, r in enumerate(records, 1):
+                    rows_html.append(
+                        f"<tr><td>{i}</td><td>{escape_html_cell(r.regno)}</td><td>{escape_html_cell(r.CandidateName)}</td>"
+                        f"<td>{escape_html_cell(r.Degree)}</td><td>{escape_html_cell(r.InfoType)}</td>"
+                        f"<td>{escape_html_cell(r.OldValue)}</td><td>{escape_html_cell(r.NewValue)}</td>"
+                        f"<td>{escape_html_cell(r.Status)}</td><td>{escape_html_cell(r.RequestDate)}</td></tr>"
+                    )
+                rows_html.append("</table>")
+                resp = make_response("".join(rows_html))
+                resp.headers['Content-Type'] = 'application/vnd.ms-excel'
+                resp.headers['Content-Disposition'] = 'attachment; filename=ModifyPersonalInfoRequests.xls'
+                return resp
         except Exception as e:
             flash(f"Error: {e}", "error")
     return render_template('reports/modify_personal_information_request.html',

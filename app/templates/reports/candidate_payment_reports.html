@@ -134,7 +134,7 @@
 {% if candidates %}
 <div class="tablesubheading">List of Candidates</div>
 <div style="text-align: right; font-weight: bold; margin-bottom: 5px; font-size: 11px; color: #1e293b;">
-    Total {{ candidates|length }} Candidate Found!
+    Showing {{ candidates|length }} of {{ total_candidates or candidates|length }} Candidate(s) Found{% if total_candidates and total_candidates > candidates|length %} (use filters or click EXPORT for all records){% endif %}
 </div>
 <table class="grid-table">
     <thead>
@@ -225,93 +225,97 @@
                 <th>Mobile No.</th>
             </tr>
         </thead>
-        <tbody>
-            {% for row in transactions %}
-            <tr class="transaction-row" data-regno="{{ row.RegistrationNo }}">
-                <td style="text-align: center;"><input type="checkbox"></td>
-                <td style="text-align: center;">{{ loop.index }}</td>
-                <td style="text-align: center;">{{ row.UniqueId }}</td>
-                <td style="text-align: center;">{{ row.TransactionId }}</td>
-                <td style="text-align: center;">{{ row.PaymentId }}</td>
-                <td style="text-align: center; color: var(--primary-color); font-weight: bold;">{{ row.RegistrationNo }}</td>
-                <td>{{ row.ResponseMessage }}</td>
-                <td style="text-align: right; font-weight: bold;">{{ row.PaidAmount }}</td>
-                <td style="text-align: center;">{{ row.Dated }}</td>
-                <td style="text-align: center;">{{ row.MobileNo }}</td>
-            </tr>
-            {% endfor %}
+        <tbody id="transactionsBody">
+            <tr><td colspan="10" style="text-align:center;color:#666;">Click "View Detail" on a candidate to load transactions.</td></tr>
         </tbody>
     </table>
 </div>
 
 <script>
+window._loadedTransactions = [];
+
+function _escHtml(v) {
+    return String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function renderTransactions(list) {
+    var tbody = document.getElementById('transactionsBody');
+    if (!list || !list.length) {
+        tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:#666;">No transactions found.</td></tr>';
+        return;
+    }
+    tbody.innerHTML = list.map(function(row, idx) {
+        return '<tr class="transaction-row" data-regno="' + _escHtml(row.RegistrationNo) + '" data-status="' + _escHtml(row.Status) + '">' +
+            '<td style="text-align:center;"><input type="checkbox"></td>' +
+            '<td style="text-align:center;">' + (idx + 1) + '</td>' +
+            '<td style="text-align:center;">' + _escHtml(row.UniqueId) + '</td>' +
+            '<td style="text-align:center;">' + _escHtml(row.TransactionId) + '</td>' +
+            '<td style="text-align:center;">' + _escHtml(row.PaymentId) + '</td>' +
+            '<td style="text-align:center;color:var(--primary-color);font-weight:bold;">' + _escHtml(row.RegistrationNo) + '</td>' +
+            '<td>' + _escHtml(row.ResponseMessage) + '</td>' +
+            '<td style="text-align:right;font-weight:bold;">' + _escHtml(row.PaidAmount.toFixed ? row.PaidAmount.toFixed(2) : row.PaidAmount) + '</td>' +
+            '<td style="text-align:center;">' + _escHtml(row.Dated) + '</td>' +
+            '<td style="text-align:center;">' + _escHtml(row.MobileNo) + '</td>' +
+        '</tr>';
+    }).join('');
+}
+
 function filterTransactions(regNo) {
-    document.getElementById('transactionsContainer').style.display = 'block';
-    
-    // Reset filters
+    var box = document.getElementById('transactionsContainer');
+    var tbody = document.getElementById('transactionsBody');
+    box.style.display = 'block';
     document.getElementById('filter_payment_id').value = '';
     document.getElementById('filter_transaction_id').value = '';
     document.getElementById('filter_status').value = '';
-    
-    // Store current working RegNo for searches
     window.currentRegNo = regNo;
-    
-    // Apply visual filter
-    searchTransactions();
-    
+    tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:#0d47a1;">Loading transactions for ' + _escHtml(regNo) + '...</td></tr>';
     document.getElementById('transactionsTable').scrollIntoView({behavior: 'smooth'});
+
+    fetch('/reports/api/candidate-transactions/' + encodeURIComponent(regNo))
+        .then(function(r) { return r.json(); })
+        .then(function(res) {
+            window._loadedTransactions = (res && res.transactions) ? res.transactions : [];
+            renderTransactions(window._loadedTransactions);
+        })
+        .catch(function() {
+            tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:#c62828;">Error loading transactions.</td></tr>';
+        });
 }
 
 function searchTransactions() {
-    var regNo = window.currentRegNo;
     var payId = document.getElementById('filter_payment_id').value.toLowerCase();
     var txnId = document.getElementById('filter_transaction_id').value.toLowerCase();
     var status = document.getElementById('filter_status').value.toLowerCase();
-    
-    var rows = document.querySelectorAll('.transaction-row');
-    rows.forEach(function(row) {
-        var rReg = row.getAttribute('data-regno');
-        var rPay = row.children[4].innerText.toLowerCase();
-        var rTxn = row.children[3].innerText.toLowerCase();
-        var rStat = row.children[4].innerText.toLowerCase(); // Payment Id is being used as Status in previous layout, let's fix if needed, but row.children[4] is Payment Id/Status. Wait, the DB sets PaymentId to 'Success' mostly.
-        
-        var match = true;
-        if(regNo && rReg !== regNo) match = false;
-        if(payId && rPay.indexOf(payId) === -1) match = false;
-        if(txnId && rTxn.indexOf(txnId) === -1) match = false;
-        if(status && rStat.indexOf(status) === -1) match = false;
-        
-        row.style.display = match ? '' : 'none';
+
+    var filtered = (window._loadedTransactions || []).filter(function(r) {
+        if (payId && String(r.PaymentId || '').toLowerCase().indexOf(payId) === -1) return false;
+        if (txnId && String(r.TransactionId || '').toLowerCase().indexOf(txnId) === -1) return false;
+        if (status && String(r.Status || '').toLowerCase().indexOf(status) === -1) return false;
+        return true;
     });
+    renderTransactions(filtered);
 }
 
 function cancelTransactions() {
     document.getElementById('filter_payment_id').value = '';
     document.getElementById('filter_transaction_id').value = '';
-    document.getElementById('filter_status').value = 'success';
-    searchTransactions();
+    document.getElementById('filter_status').value = '';
+    renderTransactions(window._loadedTransactions);
 }
 
 function exportTransactions() {
-    // Simple client side excel export for visible rows
     var table = document.createElement("table");
-    var thead = document.querySelector(".grid-table thead").cloneNode(true);
+    var thead = document.querySelector("#transactionsContainer .grid-table thead").cloneNode(true);
     table.appendChild(thead);
     var tbody = document.createElement("tbody");
-    
-    var rows = document.querySelectorAll('.transaction-row');
-    rows.forEach(function(row) {
-        if(row.style.display !== 'none') {
-            tbody.appendChild(row.cloneNode(true));
-        }
+    document.querySelectorAll('.transaction-row').forEach(function(row) {
+        if (row.style.display !== 'none') tbody.appendChild(row.cloneNode(true));
     });
     table.appendChild(tbody);
-    
-    var html = table.outerHTML;
-    var url = 'data:application/vnd.ms-excel;charset=utf-8,' + encodeURIComponent(html);
+    var url = 'data:application/vnd.ms-excel;charset=utf-8,' + encodeURIComponent(table.outerHTML);
     var link = document.createElement("a");
     link.href = url;
-    link.download = "Transactions.xls";
+    link.download = "Transactions_" + (window.currentRegNo || "all") + ".xls";
     link.click();
 }
 

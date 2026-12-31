@@ -148,7 +148,7 @@ def generate_application_pdf(reg_id):
     # Basic Info Table
     basic_info_data = [
         [Paragraph('Application ID', styles['NormalTextBold']), Paragraph(safe_str(candidate.get('regno')), styles['NormalText']), Paragraph('Admission Session', styles['NormalTextBold']), Paragraph(safe_str(candidate.get('session_name')), styles['NormalText'])],
-        [Paragraph('Submitted Date&Time', styles['NormalTextBold']), Paragraph(safe_date_time_str(candidate.get('SubmissionDate')), styles['NormalText']), Paragraph('Program Name', styles['NormalTextBold']), Paragraph(safe_str(candidate.get('program_name')), styles['NormalText'])],
+        [Paragraph('Submitted Date &amp; Time', styles['NormalTextBold']), Paragraph(safe_date_time_str(candidate.get('SubmissionDate')), styles['NormalText']), Paragraph('Program Name', styles['NormalTextBold']), Paragraph(safe_str(candidate.get('program_name')), styles['NormalText'])],
         [Paragraph('College Name', styles['NormalTextBold']), Paragraph(safe_str(candidate.get('college_name')), styles['NormalText']), Paragraph('Specialization', styles['NormalTextBold']), Paragraph('', styles['NormalText'])]
     ]
     

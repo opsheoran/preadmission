@@ -1,0 +1,191 @@
+{% extends 'base.html' %}
+
+{% block content %}
+<form method="POST" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+    <input type="hidden" name="id" id="edit_id" value=""/>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+            {% for category, message in messages %}
+                <div class="flash-inline flash-{{ category }}-inline">{{ message }}</div>
+            {% endfor %}
+        {% endif %}
+    {% endwith %}
+
+    <table class="table-form">
+        <tr>
+            <td colspan="7" class="tableheading">Answer Key Configuration</td>
+        </tr>
+        <tr>
+            <td class="vtext">Academic Session</td><td class="colon">:</td>
+            <td class="required-cell">
+                <select name="session" id="session" required>
+                    <option value="">-- Select Academic Session --</option>
+                    {% for session_item in sessions %}
+                    <option value="{{ session_item.id }}">{{ session_item.name }}</option>
+                    {% endfor %}
+                </select> <span class="required-mark">*</span>
+            </td>
+            <td></td>
+            <td class="vtext">Degree Type</td><td class="colon">:</td>
+            <td class="required-cell">
+                <select name="degree_type" id="degree_type" required>
+                    <option value="">-- Select Degree Type --</option>
+                    {% for d in degrees %}
+                    <option value="{{ d.id }}">{{ d.name }}</option>
+                    {% endfor %}
+                </select> <span class="required-mark">*</span>
+            </td>
+        </tr>
+        <tr>
+            <td class="vtext">College</td><td class="colon">:</td>
+            <td>
+                <select name="college" id="college">
+                    <option value="">-- Select College Type --</option>
+                    {% for c in colleges %}
+                    <option value="{{ c.id }}">{{ c.name }}</option>
+                    {% endfor %}
+                </select>
+            </td>
+            <td></td>
+            <td class="vtext">Specialization</td><td class="colon">:</td>
+            <td>
+                <select name="specialization" id="specialization">
+                    <option value="">-- Select Specialization --</option>
+                    {% for s in specializations %}
+                    <option value="{{ s.id }}">{{ s.name }}</option>
+                    {% endfor %}
+                </select>
+            </td>
+        </tr>
+        <tr>
+            <td class="vtext">Exam Type</td><td class="colon">:</td>
+            <td>
+                <select name="exam_type" id="exam_type">
+                    <option value="">-- Select Exam Type --</option>
+                    {% for e in exam_types %}
+                    <option value="{{ e.id }}">{{ e.name }}</option>
+                    {% endfor %}
+                </select>
+            </td>
+        </tr>
+        <tr>
+            <td class="vtext">From Date</td><td class="colon">:</td>
+            <td class="required-cell">
+                <input type="text" name="from_date" id="from_date" class="datepicker-dmy" required onkeydown="return false;" onpaste="return false;" ondrop="return false;">
+                <span class="required-mark">*</span>
+            </td>
+            <td></td>
+            <td class="vtext">To Date</td><td class="colon">:</td>
+            <td class="required-cell">
+                <input type="text" name="to_date" id="to_date" class="datepicker-dmy" required onkeydown="return false;">
+                <span class="required-mark">*</span>
+            </td>
+        </tr>
+        <tr>
+            <td class="vtext">Select File</td><td class="colon">:</td>
+            <td class="required-cell">
+                <input type="file" name="file" id="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png"> <span class="required-mark">*</span><br>
+                <input type="hidden" name="existing_file" id="existing_file" value="">
+                <span id="file_display" style="font-size: 11px; color: green; font-weight: bold;"></span>
+            </td>
+        </tr>
+        <tr>
+            <td class="vtext"></td><td class="colon"></td>
+            <td colspan="5" style="padding-top: 15px;">
+                <button type="submit" class="btn btn-save">SAVE</button>
+                <button type="reset" class="btn btn-reset" onclick="resetForm()">RESET</button>
+            </td>
+        </tr>
+        <tr>
+            <td colspan="7" class="tableheading">Answer Key File</td>
+        </tr>
+        <tr>
+            <td colspan="7" style="padding: 0;">
+                <table class="grid-table">
+                    <thead>
+                        <tr>
+                            <th width="3%" align="center">S.No.</th>
+                            <th>College</th>
+                            <th>Degree Name</th>
+                            <th>Specialization</th>
+                            <th width="10%" align="center">From Date</th>
+                            <th width="10%" align="center">To Date</th>
+                            <th width="5%" align="center">View File</th>
+                            <th width="5%" align="center">Edit</th>
+                            <th width="5%" align="center">Delete</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% if records %}
+                            {% for r in records %}
+                            <tr>
+                                <td style="text-align: center; width: 3%;">{{ loop.index }}</td>
+                                <td style="width: 300px;">{{ r.college_name or r.college }}</td>
+                                <td style="width: 200px;">{{ r.degree_type_name or r.degree_type }}</td>
+                                <td style="width: 200px;">{{ r.specialization_name or r.specialization or '\u00A0' }}</td>
+                                <td style="text-align: center; width: 100px;">{{ r.from_date }}</td>
+                                <td style="text-align: center; width: 100px;">{{ r.to_date }}</td>
+                                <td style="text-align: center; width: 5%;">
+                                    {% if r.file_name %}
+                                        <a href="{{ url_for('answer_key.view_file', filename=r.file_name) }}" style="color: blue; text-decoration: underline;" target="_blank">{{ r.file_name }}</a>
+                                    {% else %}
+                                        N/A
+                                    {% endif %}
+                                </td>
+                                <td style="text-align: center; width: 5%;">
+                                    <a href="javascript:void(0);" onclick="editRecord('{{ r.id }}', '{{ r.session }}', '{{ r.degree_type }}', '{{ r.college }}', '{{ r.specialization }}', '{{ r.exam_type }}', '{{ r.from_date }}', '{{ r.to_date }}', '{{ r.file_name }}')" style="color: blue; text-decoration: underline;">Edit</a>
+                                </td>
+                                <td style="text-align: center; width: 5%;">
+                                    <form method="POST" style="display:inline;" onsubmit="return confirm('Are you sure you want to delete?');">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                                        <input type="hidden" name="id" value="{{ r.id }}">
+                                        <button type="submit" name="delete" value="1" class="action-icon icon-delete" style="background-color: transparent; border: none; cursor: pointer; padding: 0;" title="Delete"></button>
+                                    </form>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        {% else %}
+                            <tr><td colspan="9" style="text-align: center; padding: 15px;">No Records Found.</td></tr>
+                        {% endif %}
+                    </tbody>
+                </table>
+            </td>
+        </tr>
+    </table>
+</form>
+
+<script>
+    function editRecord(id, session, degree, college, spec, exam, fdate, tdate, fname) {
+        document.getElementById('edit_id').value = id;
+        document.getElementById('session').value = session;
+        document.getElementById('degree_type').value = degree;
+        document.getElementById('college').value = college;
+        document.getElementById('specialization').value = spec;
+        document.getElementById('exam_type').value = exam;
+        document.getElementById('from_date').value = fdate;
+
+        var fp_fdate = document.getElementById('from_date')._flatpickr;
+        if (fp_fdate) fp_fdate.setDate(fdate);
+
+        document.getElementById('to_date').value = tdate;
+        var fp_tdate = document.getElementById('to_date')._flatpickr;
+        if (fp_tdate) fp_tdate.setDate(tdate);
+
+        document.getElementById('existing_file').value = fname;
+        if (fname) {
+            document.getElementById('file_display').innerText = "(Existing file: " + fname + ")";
+        } else {
+            document.getElementById('file_display').innerText = "";
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function resetForm() {
+        document.getElementById('edit_id').value = "";
+        document.getElementById('existing_file').value = "";
+        document.getElementById('file_display').innerText = "";
+    }
+</script>
+{% endblock %}

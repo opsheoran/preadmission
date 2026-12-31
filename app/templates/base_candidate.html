@@ -3,7 +3,49 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>CCSHAU :: STUDENT PORTAL</title>
+    <script>
+    (function() {
+        const APP_PREFIX = {{ request.script_root | tojson }};
+        window.APP_PREFIX = APP_PREFIX;
+        function _withPrefix(url) {
+            if (APP_PREFIX && typeof url === 'string' && url.startsWith('/') && !url.startsWith('//')
+                && url !== APP_PREFIX && !url.startsWith(APP_PREFIX + '/')) {
+                return APP_PREFIX + url;
+            }
+            return url;
+        }
+        const origFetch = window.fetch;
+        if (origFetch) {
+            window.fetch = function(input, init) {
+                init = init || {};
+                if (typeof input === 'string') {
+                    input = _withPrefix(input);
+                }
+                const method = (init.method || 'GET').toUpperCase();
+                if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+                    const meta = document.querySelector('meta[name="csrf-token"]');
+                    if (meta && meta.content) {
+                        const hdrs = new Headers(init.headers || {});
+                        if (!hdrs.has('X-CSRFToken')) hdrs.set('X-CSRFToken', meta.content);
+                        init.headers = hdrs;
+                    }
+                }
+                return origFetch.call(this, input, init);
+            };
+        }
+        if (window.XMLHttpRequest && XMLHttpRequest.prototype.open) {
+            const origOpen = XMLHttpRequest.prototype.open;
+            XMLHttpRequest.prototype.open = function(method, url) {
+                if (typeof url === 'string') {
+                    arguments[1] = _withPrefix(url);
+                }
+                return origOpen.apply(this, arguments);
+            };
+        }
+    })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/favicon.svg') }}">
     
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css">
